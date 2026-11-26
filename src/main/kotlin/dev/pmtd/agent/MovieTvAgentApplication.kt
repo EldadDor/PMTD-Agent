@@ -12,6 +12,9 @@ import dev.pmtd.agent.discovery.TmdbDiscovery
 import dev.pmtd.agent.discovery.TmdbPreview
 import dev.pmtd.agent.discovery.RatedTitleEnrichment
 import dev.pmtd.agent.discovery.TmdbImport
+import dev.pmtd.agent.discovery.TmdbResumeStore
+import dev.pmtd.agent.discovery.runResumeJob
+import dev.pmtd.agent.discovery.runIdentityBatch
 import dev.pmtd.agent.discovery.TmdbMedia
 import dev.pmtd.agent.discovery.fetchTmdbBatch
 import java.time.Instant
@@ -20,6 +23,7 @@ import dev.pmtd.agent.discovery.validateTmdbWindow
 import dev.pmtd.agent.discovery.runTvmaze
 import dev.pmtd.agent.discovery.TvmazeDiscovery
 import dev.pmtd.agent.discovery.TvmazeScheduleImport
+import dev.pmtd.agent.discovery.importTvmazeSchedule
 import dev.pmtd.agent.recommendation.RecommendationRepository
 import dev.pmtd.agent.recommendation.AudienceDecision
 import dev.pmtd.agent.recommendation.ImdbRatingsSnapshot
@@ -36,6 +40,10 @@ import java.nio.file.Path
 class MovieTvAgentApplication
 
 fun main(args: Array<String>) {
+    if (args.any { it.startsWith("--tmdb-resume-") || it.startsWith("--tmdb-identity-") }) {
+        runTmdbResume(args)
+        return
+    }
     if (args.any { it.startsWith("--line-") }) {
         runLineDelivery(args)
         return
@@ -94,8 +102,9 @@ fun main(args: Array<String>) {
             ) }).run(*args.filterNot { it.startsWith("--tvmaze-import-") }.toTypedArray())
         try {
             require(context.environment.activeProfiles.contains("postgres")) { "The postgres profile is required" }
-            val episodes = TvmazeDiscovery().fetch(country, date)
-            val count = context.getBean(TvmazeScheduleImport::class.java).save(country, date, episodes)
+            val importer = context.getBean(TvmazeScheduleImport::class.java)
+            val count = importTvmazeSchedule(country, date, TvmazeDiscovery()::fetch,
+                importer::save, importer::recordFailure)
             println("TV data supplied by TVmaze (https://www.tvmaze.com/), CC BY-SA.")
             println("Observed $count episode(s) for $country on $date.")
         } finally {
@@ -133,6 +142,42 @@ fun main(args: Array<String>) {
     } finally {
         context.close()
     }
+}
+
+private fun runTmdbResume(args: Array<String>) {
+    val commands = args.filter { it.startsWith("--tmdb-resume-") || it.startsWith("--tmdb-identity-") }
+    require(args.none { it == "--imdb-stats" || it.startsWith("--import-imdb") || it.startsWith("--tvmaze-") ||
+        it.startsWith("--line-") || it.startsWith("--recommend-") ||
+        it.startsWith("--tmdb-") && it !in commands }) { "Use only one command" }
+    val keys = commands.map { it.substringBefore('=') }
+    require(keys.size == keys.toSet().size) { "Provide each option once" }
+    val values = commands.associate { it.substringBefore('=') to it.substringAfter('=', "") }
+    val identity = keys.toSet() == setOf("--tmdb-identity-batch")
+    val newJob = keys.toSet() == setOf("--tmdb-resume-from", "--tmdb-resume-to")
+    val resume = keys.toSet() == setOf("--tmdb-resume-job") ||
+        keys.toSet() == setOf("--tmdb-resume-job", "--tmdb-resume-retry-capped")
+    require(identity || newJob || resume) { "Provide a date window, a job ID, or an identity batch" }
+    val limit = if (identity) values.getValue("--tmdb-identity-batch").toIntOrNull() else null
+    require(!identity || limit != null && limit in 1..20) { "Identity batch must be between 1 and 20" }
+    require("--tmdb-resume-retry-capped" !in keys || "--tmdb-resume-retry-capped" in commands) { "Use retry flag without a value" }
+    val from = if (newJob) parseTmdbDate(values.getValue("--tmdb-resume-from")) else null
+    val to = if (newJob) parseTmdbDate(values.getValue("--tmdb-resume-to")) else null
+    if (from != null && to != null) validateTmdbWindow(from, to)
+    val job = if (resume) UUID.fromString(values.getValue("--tmdb-resume-job")) else null
+    val appArgs = args.filterNot { it in commands }.toTypedArray()
+    SpringApplicationBuilder(MovieTvAgentApplication::class.java).web(WebApplicationType.NONE)
+        .initializers({ context -> context.environment.propertySources.addFirst(
+            MapPropertySource("tmdbResumeCommand", mapOf("spring.flyway.enabled" to false, "spring.sql.init.mode" to "never"))
+        ) }).run(*appArgs).use { context ->
+            require("postgres" in context.environment.activeProfiles) { "The postgres profile is required" }
+            val token = context.environment.getRequiredProperty("PMTD_TMDB_READ_TOKEN")
+            val source = TmdbDiscovery(token, requestLimit = if (identity) 60 else 50)
+            val store = context.getBean(TmdbResumeStore::class.java)
+            val dataSource = context.getBean(javax.sql.DataSource::class.java)
+            println("This product uses the TMDB API but is not endorsed or certified by TMDB.")
+            if (identity) runIdentityBatch(store, source, dataSource, requireNotNull(limit))
+            else runResumeJob(store, source, dataSource, job, from, to, "--tmdb-resume-retry-capped" in commands)
+        }
 }
 
 private fun runLineDelivery(args: Array<String>) {

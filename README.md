@@ -73,8 +73,9 @@ java -jar build/libs/pmtd-agent-0.0.1-SNAPSHOT.jar --tvmaze-country=US --tvmaze-
 
 ## TVmaze schedule import
 
-After V2 has been applied to an explicitly authorized PostgreSQL target, the
-manual import stores a complete country schedule and a checkpoint. Run from the
+After V7 has been applied to an explicitly authorized PostgreSQL target, the
+manual import stores a complete country schedule, a checkpoint and an attempt
+record. Failed attempts do not replace an earlier successful checkpoint. Run from the
 repository root with your local database configuration and replace the example
 country and date with your chosen values:
 
@@ -121,6 +122,25 @@ It reads at most two pages and checks at most ten IMDb IDs per media type.
 Truncated runs leave results unread. The command disables Flyway and stores
 source observations, not recommendations. Other PostgreSQL profile startups
 normally run Flyway and would apply any pending migration.
+
+### Resumable TMDB discovery
+
+After V7 is separately approved and applied to the selected database, create a
+manual discovery job using an inclusive window of at most 31 days:
+
+```powershell
+java -jar build/libs/pmtd-agent-0.0.1-SNAPSHOT.jar '--spring.profiles.active=postgres,local' --tmdb-resume-from=2026-11-01 --tmdb-resume-to=2026-11-21
+java -jar build/libs/pmtd-agent-0.0.1-SNAPSHOT.jar '--spring.profiles.active=postgres,local' --tmdb-resume-job=<job-uuid>
+java -jar build/libs/pmtd-agent-0.0.1-SNAPSHOT.jar '--spring.profiles.active=postgres,local' --tmdb-identity-batch=20
+```
+
+Retain the printed job ID to resume pending or failed units. An unsplittable
+capped day stays incomplete; add `--tmdb-resume-retry-capped` to a resume
+command to retry it explicitly. Identity checks are processed separately in
+batches of at most 20. Scan completion describes observed pages at that time,
+not an immutable provider snapshot or completion of identity work. These
+commands disable Flyway and require separately authorized live provider calls
+and database writes on the specific target.
 
 ## Rated-title metadata enrichment
 

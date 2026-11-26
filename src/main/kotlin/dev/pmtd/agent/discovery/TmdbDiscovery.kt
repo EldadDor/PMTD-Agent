@@ -62,10 +62,13 @@ internal class TmdbDiscovery(
     private val startedAt = System.nanoTime()
     private var requestCount = 0
 
+    fun hasRequestBudget(): Boolean = requestCount < requestLimit && remainingMillis() > 0
+
     fun discover(media: TmdbMedia, from: LocalDate, to: LocalDate): TmdbResults {
         validateTmdbWindow(from, to)
         val candidates = linkedMapOf<Long, TmdbCandidate>()
         var totalPages = 1
+        var largestReportedPageCount = 0
         var pagesFetched = 0
         for (page in 1..PAGE_LIMIT) {
             if (page > totalPages) break
@@ -89,6 +92,7 @@ internal class TmdbDiscovery(
                 "Invalid TMDB page count"
             }
             totalPages = pages.asInt()
+            largestReportedPageCount = maxOf(largestReportedPageCount, totalPages)
             val results = root.path("results")
             require(results.isArray && results.size() <= 20) { "Invalid TMDB result page" }
             require((totalPages == 0 && page == 1 && results.isEmpty) || totalPages >= page) {
@@ -113,7 +117,7 @@ internal class TmdbDiscovery(
                 candidates.putIfAbsent(id, TmdbCandidate(media, id, title, date, language, genres, countries))
             }
         }
-        return TmdbResults(candidates.values.toList(), totalPages > PAGE_LIMIT, pagesFetched)
+        return TmdbResults(candidates.values.toList(), largestReportedPageCount > PAGE_LIMIT, pagesFetched)
     }
 
     fun imdbId(candidate: TmdbCandidate): String? {

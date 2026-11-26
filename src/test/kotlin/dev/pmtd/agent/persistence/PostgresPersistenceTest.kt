@@ -10,6 +10,11 @@ import dev.pmtd.agent.discovery.TmdbImport
 import dev.pmtd.agent.discovery.TmdbMedia
 import dev.pmtd.agent.discovery.TmdbObservation
 import dev.pmtd.agent.discovery.TmdbResults
+import dev.pmtd.agent.discovery.TmdbResumeStore
+import dev.pmtd.agent.discovery.DiscoveryUnitState
+import dev.pmtd.agent.discovery.TmdbDiscovery
+import dev.pmtd.agent.discovery.runResumeJob
+import dev.pmtd.agent.discovery.runIdentityBatch
 import dev.pmtd.agent.discovery.Episode
 import dev.pmtd.agent.discovery.TvmazeScheduleImport
 import dev.pmtd.agent.catalog.CatalogIdentityConflictException
@@ -53,8 +58,13 @@ import org.springframework.core.env.MapPropertySource
 import org.springframework.core.env.StandardEnvironment
 import org.springframework.dao.DataIntegrityViolationException
 import org.springframework.jdbc.core.simple.JdbcClient
+import org.springframework.http.MediaType
+import org.springframework.test.web.client.MockRestServiceServer
+import org.springframework.test.web.client.match.MockRestRequestMatchers.requestTo
+import org.springframework.test.web.client.response.MockRestResponseCreators.withSuccess
 import org.springframework.transaction.PlatformTransactionManager
 import org.springframework.transaction.support.TransactionTemplate
+import org.springframework.web.client.RestClient
 
 /** Never run by `test`. Requires an authorized, existing, empty disposable schema. No cleanup/drop is performed. */
 @Tag("postgres")
@@ -123,7 +133,17 @@ class PostgresPersistenceTest {
         } finally {
             context.close()
         }
-        context = startContext()
+        context = startContext(flywayTarget = "6")
+        try {
+            jdbc.sql("""
+                INSERT INTO tmdb_candidate(media_type, tmdb_id, title, link_status, first_seen_at, last_seen_at)
+                VALUES ('movie', 998690, 'Synthetic unchecked', 'not_checked', now(), now()),
+                       ('movie', 998691, 'Synthetic unmatched', 'unmatched', now(), now())
+            """.trimIndent()).update()
+        } finally {
+            context.close()
+        }
+        context = startContext(flywayTarget = "7")
     }
 
     @AfterAll
@@ -135,8 +155,8 @@ class PostgresPersistenceTest {
     fun `migration is confined to target schema and is not repeated`() {
         assertThat(jdbc.sql("SELECT current_schema()").query(String::class.java).single()).isEqualTo(schema)
         val flyway = context.getBean(Flyway::class.java)
-        assertThat(flyway.info().applied()).hasSize(6)
-        assertThat(flyway.info().current().version.version).isEqualTo("6")
+        assertThat(flyway.info().applied()).hasSize(7)
+        assertThat(flyway.info().current().version.version).isEqualTo("7")
         assertThat(flyway.migrate().migrationsExecuted).isZero()
         flyway.validate()
         val tables = jdbc.sql("SELECT tablename FROM pg_tables WHERE schemaname = :schema")
@@ -145,9 +165,21 @@ class PostgresPersistenceTest {
             "flyway_schema_history", "catalog_title", "title_external_id", "imdb_import_batch", "imported_rating",
             "tvmaze_schedule_episode", "tvmaze_schedule_checkpoint", "tmdb_candidate", "tmdb_discovery_run", "rated_title_tmdb_metadata", "rated_title_enrichment_attempt",
             "notification_delivery", "notification_item", "line_webhook_event", "feedback_event", "user_title_state",
+            "discovery_job", "discovery_unit", "discovery_attempt", "tmdb_identity_work", "tvmaze_schedule_attempt",
         )
         assertThat(jdbc.sql("SELECT viewname FROM pg_views WHERE schemaname = :schema")
             .param("schema", schema).query(String::class.java).list()).containsExactly("user_title_feedback")
+    }
+
+    @Test
+    fun `V7 backfills only unchecked candidate identity work`() {
+        val work = jdbc.sql("""
+            SELECT tmdb_id, state, attempt_count FROM tmdb_identity_work
+            WHERE media_type = 'movie' AND tmdb_id IN (998690, 998691) ORDER BY tmdb_id
+        """.trimIndent()).query { row, _ ->
+            Triple(row.getLong("tmdb_id"), row.getString("state"), row.getInt("attempt_count"))
+        }.list()
+        assertThat(work).containsExactly(Triple(998690L, "pending", 0))
     }
 
     @Test
@@ -275,9 +307,9 @@ class PostgresPersistenceTest {
         val title = title()
         catalog.save(title)
         context.close()
-        context = startContext()
+        context = startContext(flywayTarget = "7")
         assertThat(catalog.findById(title.id)).isEqualTo(title)
-        assertThat(context.getBean(Flyway::class.java).info().applied()).hasSize(6)
+        assertThat(context.getBean(Flyway::class.java).info().applied()).hasSize(7)
     }
 
     @Test
@@ -438,6 +470,42 @@ class PostgresPersistenceTest {
             .query(Long::class.java).single()).isZero()
         assertThat(jdbc.sql("SELECT count(*) FROM tvmaze_schedule_checkpoint WHERE country = 'FR' AND schedule_date = :date")
             .param("date", day).query(Long::class.java).single()).isZero()
+        assertThat(jdbc.sql("SELECT count(*) FROM tvmaze_schedule_attempt WHERE country = 'FR' AND schedule_date = :date")
+            .param("date", day).query(Long::class.java).single()).isZero()
+    }
+
+    @Test
+    fun `TVmaze empty response records a complete attempt and checkpoint`() {
+        val service = context.getBean(TvmazeScheduleImport::class.java)
+        val day = LocalDate.parse("2032-03-01")
+        assertThat(service.save("NZ", day, emptyList(), now)).isZero()
+        assertThat(jdbc.sql("SELECT outcome FROM tvmaze_schedule_attempt WHERE country = 'NZ' AND schedule_date = :date")
+            .param("date", day).query(String::class.java).list()).containsExactly("complete")
+        assertThat(jdbc.sql("SELECT count(*) FROM tvmaze_schedule_checkpoint WHERE country = 'NZ' AND schedule_date = :date")
+            .param("date", day).query(Long::class.java).single()).isEqualTo(1)
+    }
+
+    @Test
+    fun `TVmaze failed replay preserves earlier successful episode and checkpoint`() {
+        val service = context.getBean(TvmazeScheduleImport::class.java)
+        val day = LocalDate.parse("2032-03-02")
+        val episode = Episode(9912360, 9923456, "Synthetic", null, "2032-03-02", null)
+        service.save("NZ", day, listOf(episode), now)
+        val before = jdbc.sql("SELECT last_success_at FROM tvmaze_schedule_checkpoint WHERE country = 'NZ' AND schedule_date = :date")
+            .param("date", day).query(java.time.OffsetDateTime::class.java).single()
+        service.recordFailure("NZ", day, now, "request")
+        val after = jdbc.sql("SELECT last_success_at FROM tvmaze_schedule_checkpoint WHERE country = 'NZ' AND schedule_date = :date")
+            .param("date", day).query(java.time.OffsetDateTime::class.java).single()
+        assertThat(after).isEqualTo(before)
+        assertThat(jdbc.sql("SELECT count(*) FROM tvmaze_schedule_episode WHERE country = 'NZ' AND episode_id = 9912360")
+            .query(Long::class.java).single()).isEqualTo(1)
+        val attempts = jdbc.sql("""
+            SELECT outcome, error_category FROM tvmaze_schedule_attempt
+            WHERE country = 'NZ' AND schedule_date = :date
+        """.trimIndent()).param("date", day).query { row, _ ->
+            row.getString("outcome") to row.getString("error_category")
+        }.list()
+        assertThat(attempts).containsExactlyInAnyOrder("complete" to null, "failed" to "request")
     }
 
     @Test
@@ -458,6 +526,209 @@ class PostgresPersistenceTest {
         }
         assertThat(jdbc.sql("SELECT count(*) FROM tvmaze_schedule_episode WHERE country = 'CA' AND episode_id = 9912351")
             .query(Long::class.java).single()).isEqualTo(1)
+    }
+
+    @Test
+    fun `TMDB capped unit creates children and stale writes cannot overwrite a completed unit`() {
+        val store = context.getBean(TmdbResumeStore::class.java)
+        val first = LocalDate.parse("2033-01-01")
+        val last = first.plusDays(3)
+        val job = store.createJob(first, last)
+        val roots = store.units(job)
+        assertThat(roots).hasSize(2)
+        val movie = roots.single { it.media == TmdbMedia.MOVIE }
+        val tv = roots.single { it.media == TmdbMedia.TV }
+        val candidate = TmdbCandidate(TmdbMedia.MOVIE, 9918800, "Synthetic", first, "en", emptyList(), emptyList())
+        assertThat(store.saveResult(movie, now, TmdbResults(listOf(candidate), true, 2))).isTrue()
+        val afterSplit = store.units(job)
+        assertThat(afterSplit.single { it.id == movie.id }.state).isEqualTo(DiscoveryUnitState.SPLIT)
+        val children = afterSplit.filter { it.parentId == movie.id }.sortedBy { it.from }
+        assertThat(children.map { it.from to it.to }).containsExactly(first to first.plusDays(1), first.plusDays(2) to last)
+        assertThat(children.map { it.state }).containsOnly(DiscoveryUnitState.PENDING)
+        assertThat(jdbc.sql("SELECT state FROM tmdb_identity_work WHERE media_type = 'movie' AND tmdb_id = 9918800")
+            .query(String::class.java).single()).isEqualTo("pending")
+        assertThat(store.saveResult(tv, now, TmdbResults(emptyList(), false, 1))).isTrue()
+        assertThat(store.recordFailure(tv, now, "request")).isFalse()
+        assertThat(store.units(job).single { it.id == tv.id }.state).isEqualTo(DiscoveryUnitState.COMPLETE)
+    }
+
+    @Test
+    fun `TMDB one day cap stays unresolved and failed unit remains retryable`() {
+        val store = context.getBean(TmdbResumeStore::class.java)
+        val day = LocalDate.parse("2033-02-01")
+        val job = store.createJob(day, day)
+        val roots = store.units(job)
+        val movie = roots.single { it.media == TmdbMedia.MOVIE }
+        val tv = roots.single { it.media == TmdbMedia.TV }
+        assertThat(store.saveResult(movie, now, TmdbResults(emptyList(), true, 2))).isTrue()
+        assertThat(store.recordFailure(tv, now, "request")).isTrue()
+        val updated = store.units(job)
+        assertThat(updated.single { it.id == movie.id }.state).isEqualTo(DiscoveryUnitState.CAPPED)
+        val failed = updated.single { it.id == tv.id }
+        assertThat(failed.state).isEqualTo(DiscoveryUnitState.FAILED)
+        assertThat(store.saveResult(failed, now, TmdbResults(emptyList(), false, 1))).isTrue()
+        assertThat(store.units(job).single { it.id == tv.id }.state).isEqualTo(DiscoveryUnitState.COMPLETE)
+        assertThat(store.units(job).single { it.id == movie.id }.state).isEqualTo(DiscoveryUnitState.CAPPED)
+    }
+
+    @Test
+    fun `TMDB split unit candidates attempts and queue roll back together`() {
+        val store = context.getBean(TmdbResumeStore::class.java)
+        val day = LocalDate.parse("2033-03-01")
+        val job = store.createJob(day, day.plusDays(1))
+        val movie = store.units(job).single { it.media == TmdbMedia.MOVIE }
+        val candidate = TmdbCandidate(TmdbMedia.MOVIE, 9918820, "Synthetic", day, "en", emptyList(), emptyList())
+        assertThatThrownBy {
+            transactions.executeWithoutResult {
+                assertThat(store.saveResult(movie, now, TmdbResults(listOf(candidate), true, 2))).isTrue()
+                throw IllegalStateException("synthetic rollback")
+            }
+        }.isInstanceOf(IllegalStateException::class.java)
+        assertThat(store.units(job)).hasSize(2)
+        assertThat(store.units(job).single { it.id == movie.id }.state).isEqualTo(DiscoveryUnitState.PENDING)
+        assertThat(jdbc.sql("SELECT count(*) FROM tmdb_candidate WHERE media_type = 'movie' AND tmdb_id = 9918820")
+            .query(Long::class.java).single()).isZero()
+        assertThat(jdbc.sql("SELECT count(*) FROM discovery_attempt WHERE unit_id = :unit")
+            .param("unit", movie.id).query(Long::class.java).single()).isZero()
+        assertThat(jdbc.sql("SELECT count(*) FROM tmdb_identity_work WHERE media_type = 'movie' AND tmdb_id = 9918820")
+            .query(Long::class.java).single()).isZero()
+    }
+
+    @Test
+    fun `TMDB retries reject stale failed and capped snapshots even if state remains unchanged`() {
+        val store = context.getBean(TmdbResumeStore::class.java)
+        val day = LocalDate.parse("2033-04-01")
+        val job = store.createJob(day, day)
+        val movie = store.units(job).single { it.media == TmdbMedia.MOVIE }
+        val tv = store.units(job).single { it.media == TmdbMedia.TV }
+        assertThat(store.recordFailure(movie, now, "request")).isTrue()
+        val failed = store.units(job).single { it.id == movie.id }
+        assertThat(store.recordFailure(failed, now, "request")).isTrue()
+        assertThat(store.recordFailure(failed, now, "request")).isFalse()
+        assertThat(store.saveResult(tv, now, TmdbResults(emptyList(), true, 2))).isTrue()
+        val capped = store.units(job).single { it.id == tv.id }
+        assertThat(store.saveResult(capped, now, TmdbResults(emptyList(), true, 2))).isTrue()
+        assertThat(store.saveResult(capped, now, TmdbResults(emptyList(), false, 1))).isFalse()
+        assertThat(store.units(job).single { it.id == tv.id }.state).isEqualTo(DiscoveryUnitState.CAPPED)
+    }
+
+    @Test
+    fun `TMDB identity compare and set rejects stale failure and success`() {
+        val store = context.getBean(TmdbResumeStore::class.java)
+        jdbc.sql("""
+            INSERT INTO tmdb_candidate(media_type, tmdb_id, title, link_status, first_seen_at, last_seen_at)
+            VALUES ('movie', 9918860, 'Synthetic versioned identity', 'not_checked', now(), now())
+        """.trimIndent()).update()
+        store.reconcileIdentity()
+        val candidate = TmdbCandidate(TmdbMedia.MOVIE, 9918860, "Synthetic versioned identity", null, null, emptyList(), emptyList())
+        val version = store.identityVersion(candidate)
+        assertThat(store.recordIdentityFailure(candidate, version)).isTrue()
+        assertThat(store.recordIdentityFailure(candidate, version)).isFalse()
+        assertThat(store.recordIdentity(candidate, null, version)).isFalse()
+        assertThat(store.recordIdentity(candidate, null, store.identityVersion(candidate))).isTrue()
+        assertThat(store.recordIdentity(candidate, null, version)).isFalse()
+    }
+
+    @Test
+    fun `TMDB identity work reconciles legacy unchecked candidates and preserves source namespaces`() {
+        val store = context.getBean(TmdbResumeStore::class.java)
+        jdbc.sql("""
+            INSERT INTO tmdb_candidate(media_type, tmdb_id, title, link_status, first_seen_at, last_seen_at)
+            VALUES ('movie', 9918810, 'Synthetic movie', 'not_checked', now(), now()),
+                   ('tv', 9918810, 'Synthetic show', 'not_checked', now(), now())
+        """.trimIndent()).update()
+        store.reconcileIdentity()
+        val states = jdbc.sql("SELECT media_type, state FROM tmdb_identity_work WHERE tmdb_id = 9918810 ORDER BY media_type")
+            .query { row, _ -> row.getString("media_type") to row.getString("state") }.list()
+        assertThat(states).containsExactly("movie" to "pending", "tv" to "pending")
+        val candidate = TmdbCandidate(TmdbMedia.MOVIE, 9918810, "Synthetic movie", null, null, emptyList(), emptyList())
+        assertThat(store.recordIdentity(candidate, null)).isTrue()
+        assertThat(jdbc.sql("SELECT link_status FROM tmdb_candidate WHERE media_type = 'movie' AND tmdb_id = 9918810")
+            .query(String::class.java).single()).isEqualTo("unmatched")
+        assertThat(jdbc.sql("SELECT state FROM tmdb_identity_work WHERE media_type = 'movie' AND tmdb_id = 9918810")
+            .query(String::class.java).single()).isEqualTo("done")
+        assertThat(jdbc.sql("SELECT state FROM tmdb_identity_work WHERE media_type = 'tv' AND tmdb_id = 9918810")
+            .query(String::class.java).single()).isEqualTo("pending")
+    }
+
+    @Test
+    fun `TMDB resume splits capped window and fetches each child from page one`() {
+        val store = context.getBean(TmdbResumeStore::class.java)
+        val from = LocalDate.parse("2034-01-01")
+        val to = from.plusDays(1)
+        val job = store.createJob(from, to)
+        val builder = RestClient.builder().baseUrl("https://api.themoviedb.org")
+        val server = MockRestServiceServer.bindTo(builder).build()
+        fun response(media: String, filter: String, start: LocalDate, end: LocalDate, page: Int, total: Int, results: String) {
+            val url = "https://api.themoviedb.org/3/discover/$media?with_original_language=en&include_adult=false&" +
+                "$filter.gte=$start&$filter.lte=$end&page=$page"
+            server.expect(requestTo(url)).andRespond(withSuccess(
+                """{"page":$page,"total_pages":$total,"results":[$results]}""", MediaType.APPLICATION_JSON,
+            ))
+        }
+        val movie = """{"id":9918830,"title":"Synthetic","release_date":"2034-01-01","original_language":"en"}"""
+        response("movie", "primary_release_date", from, to, 1, 3, movie)
+        response("movie", "primary_release_date", from, to, 2, 3, "")
+        response("movie", "primary_release_date", from, from, 1, 0, "")
+        response("movie", "primary_release_date", to, to, 1, 0, "")
+        response("tv", "first_air_date", from, to, 1, 0, "")
+
+        runResumeJob(store, TmdbDiscovery("synthetic-token", builder.build(), requestLimit = 50) { },
+            context.getBean(javax.sql.DataSource::class.java), job, null, null, false)
+
+        server.verify()
+        assertThat(store.units(job).count { it.state == DiscoveryUnitState.COMPLETE }).isEqualTo(3)
+        assertThat(jdbc.sql("SELECT state FROM tmdb_identity_work WHERE media_type = 'movie' AND tmdb_id = 9918830")
+            .query(String::class.java).single()).isEqualTo("pending")
+    }
+
+    @Test
+    fun `TMDB request budget leaves unattempted unit pending and reports partial`() {
+        val store = context.getBean(TmdbResumeStore::class.java)
+        val day = LocalDate.parse("2034-02-01")
+        val job = store.createJob(day, day)
+        val builder = RestClient.builder().baseUrl("https://api.themoviedb.org")
+        val server = MockRestServiceServer.bindTo(builder).build()
+        val url = "https://api.themoviedb.org/3/discover/movie?with_original_language=en&include_adult=false&" +
+            "primary_release_date.gte=$day&primary_release_date.lte=$day&page=1"
+        server.expect(requestTo(url)).andRespond(withSuccess("""{"page":1,"total_pages":0,"results":[]}""", MediaType.APPLICATION_JSON))
+        assertThatThrownBy {
+            runResumeJob(store, TmdbDiscovery("synthetic-token", builder.build(), requestLimit = 1) { },
+                context.getBean(javax.sql.DataSource::class.java), job, null, null, false)
+        }.isInstanceOf(IllegalStateException::class.java).hasMessageContaining("incomplete")
+        server.verify()
+        assertThat(store.units(job).single { it.media == TmdbMedia.MOVIE }.state).isEqualTo(DiscoveryUnitState.COMPLETE)
+        assertThat(store.units(job).single { it.media == TmdbMedia.TV }.state).isEqualTo(DiscoveryUnitState.PENDING)
+    }
+
+    @Test
+    fun `TMDB identity batch checks beyond first ten without starvation`() {
+        val store = context.getBean(TmdbResumeStore::class.java)
+        assertThatThrownBy {
+            transactions.executeWithoutResult {
+                // Isolate the queue in this transaction; the synthetic changes are rolled back.
+                store.reconcileIdentity()
+                jdbc.sql("UPDATE tmdb_identity_work SET state = 'done'").update()
+                for (id in 9918840..9918850) {
+                    jdbc.sql("""
+                        INSERT INTO tmdb_candidate(media_type, tmdb_id, title, link_status, first_seen_at, last_seen_at)
+                        VALUES ('movie', :id, 'Synthetic batch title', 'not_checked', now(), now())
+                    """.trimIndent()).param("id", id).update()
+                }
+                val builder = RestClient.builder().baseUrl("https://api.themoviedb.org")
+                val server = MockRestServiceServer.bindTo(builder).build()
+                for (id in 9918840..9918850) {
+                    server.expect(requestTo("https://api.themoviedb.org/3/movie/$id/external_ids"))
+                        .andRespond(withSuccess("""{"id":$id,"imdb_id":null}""", MediaType.APPLICATION_JSON))
+                }
+                runIdentityBatch(store, TmdbDiscovery("synthetic-token", builder.build(), requestLimit = 60) { },
+                    context.getBean(javax.sql.DataSource::class.java), 20)
+                server.verify()
+                assertThat(jdbc.sql("SELECT count(*) FROM tmdb_identity_work WHERE media_type = 'movie' AND tmdb_id BETWEEN 9918840 AND 9918850 AND state = 'done'")
+                    .query(Long::class.java).single()).isEqualTo(11)
+                throw IllegalStateException("synthetic rollback")
+            }
+        }.isInstanceOf(IllegalStateException::class.java).hasMessage("synthetic rollback")
     }
 
     @Test

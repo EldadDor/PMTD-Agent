@@ -61,6 +61,31 @@ class TmdbPreviewTest {
     }
 
     @Test
+    fun `discovery remains truncated when reported page count falls after the first page`() {
+        response(discoverUrl(TmdbMedia.MOVIE, 1), page(1, 3, movie(44)))
+        response(discoverUrl(TmdbMedia.MOVIE, 2), page(2, 2, movie(55)))
+
+        val found = discovery.discover(TmdbMedia.MOVIE, from, to)
+
+        assertThat(found.morePages).isTrue()
+        assertThat(found.pagesFetched).isEqualTo(2)
+        assertThat(found.candidates.map { it.id }).containsExactly(44L, 55L)
+        server.verify()
+    }
+
+    @Test
+    fun `discovery reports truncation when page count rises during a scan`() {
+        response(discoverUrl(TmdbMedia.TV, 1), page(1, 2))
+        response(discoverUrl(TmdbMedia.TV, 2), page(2, 3))
+
+        val found = discovery.discover(TmdbMedia.TV, from, to)
+
+        assertThat(found.morePages).isTrue()
+        assertThat(found.pagesFetched).isEqualTo(2)
+        server.verify()
+    }
+
+    @Test
     fun `TV preview preserves first air date and origin and caps exact match lookups`() {
         response(discoverUrl(TmdbMedia.MOVIE, 1), page(1, 0))
         val shows = (1..11).map {

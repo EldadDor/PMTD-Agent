@@ -1,8 +1,8 @@
 # Project index
 
-Review before each task and update after it. Last reviewed: 2026-11-25 (Asia/Jerusalem).
+Review before each task and update after it. Last reviewed: 2026-11-26 (Asia/Jerusalem).
 
-- **Current:** [Phase 1F — Deferred discovery, AI and MVP acceptance](work_current_phase.md). P1F-01 starts with manual discovery coverage and safe resume rules.
+- **Current:** [Phase 1F — Deferred discovery, AI and MVP acceptance](work_current_phase.md). V7 is verified on the application database. P1F-01's [live assessment](discovery-resume-design.md#live-assessment-results) filled the shortlist and manual-review lists; coverage and identity gaps remain.
 - **Next:** [Phase 2 — Semantic retrieval](next_phase.md), deferred until MVP acceptance and separate approval. [Roadmap](proposed_next_phases.md).
 - **Work references:** [Product plan](../movie_tv_agent_codex_plan.md) · [Decisions](decisions.md) · [App setup](../README.md) · [Laptop deployment](laptop-deployment-handoff.md) · [PostgreSQL schema](persistence-manifest.md) · [Discovery design](discovery-persistence-proposal.md) · [TMDB preview](tmdb-discovery-proposal.md) · [TVmaze](tvmaze-discovery-proposal.md) · [LINE](line-api-setup.md) · [LINE checklist](../LINE_Tasks.md)
 

@@ -41,32 +41,7 @@ internal class TmdbImport(private val jdbc: JdbcClient, private val transaction:
         transaction.executeWithoutResult {
             jdbc.sql("SELECT pg_advisory_xact_lock(1347245126, 1)").query { _, _ -> true }.single()
             val now = Instant.now().atOffset(ZoneOffset.UTC)
-            for (item in observations) {
-                val c = item.candidate
-                val existing = jdbc.sql("SELECT imdb_id, catalog_title_id, link_status FROM tmdb_candidate WHERE media_type = :media AND tmdb_id = :id FOR UPDATE")
-                    .param("media", c.media.resource).param("id", c.id).query { row, _ ->
-                        StoredIdentity(row.getString("imdb_id"), row.getObject("catalog_title_id", UUID::class.java), row.getString("link_status"))
-                    }.optional().orElse(null)
-                val identity = resolve(item, existing)
-                if (identity.second) conflicts++
-                val state = identity.first
-                jdbc.sql("""
-                    INSERT INTO tmdb_candidate (media_type, tmdb_id, title, primary_date, original_language,
-                        genre_ids, origin_countries, imdb_id, catalog_title_id, link_status, first_seen_at, last_seen_at)
-                    VALUES (:media, :id, :title, :date, :language, CAST(:genres AS bigint[]), CAST(:countries AS text[]),
-                        :imdb, :titleId, :status, :now, :now)
-                    ON CONFLICT (media_type, tmdb_id) DO UPDATE SET title = EXCLUDED.title,
-                        primary_date = EXCLUDED.primary_date, original_language = EXCLUDED.original_language,
-                        genre_ids = EXCLUDED.genre_ids, origin_countries = EXCLUDED.origin_countries,
-                        imdb_id = EXCLUDED.imdb_id, catalog_title_id = EXCLUDED.catalog_title_id,
-                        link_status = EXCLUDED.link_status, last_seen_at = EXCLUDED.last_seen_at
-                """.trimIndent()).param("media", c.media.resource).param("id", c.id).param("title", c.title)
-                    .param("date", c.date, Types.DATE).param("language", c.originalLanguage, Types.VARCHAR)
-                    .param("genres", c.genreIds.joinToString(",", "{", "}"))
-                    .param("countries", c.originCountries.joinToString(",", "{", "}"))
-                    .param("imdb", state.imdbId, Types.VARCHAR).param("titleId", state.titleId, Types.OTHER)
-                    .param("status", state.status).param("now", now).update()
-            }
+            conflicts += saveObservations(observations)
             jdbc.sql("""
                 INSERT INTO tmdb_discovery_run (id, requested_from, requested_to, started_at, completed_at,
                     movie_pages, tv_pages, movie_truncated, tv_truncated)
@@ -77,6 +52,39 @@ internal class TmdbImport(private val jdbc: JdbcClient, private val transaction:
                 .param("movieTruncated", movie.results.morePages).param("tvTruncated", tv.results.morePages).update()
         }
         return TmdbImportResult(observations.size, conflicts, movie.results.morePages || tv.results.morePages)
+    }
+
+    // Caller must hold the TMDB transaction advisory lock.
+    internal fun saveObservations(observations: List<TmdbObservation>): Int {
+        var conflicts = 0
+        val now = Instant.now().atOffset(ZoneOffset.UTC)
+        for (item in observations) {
+            val c = item.candidate
+            val existing = jdbc.sql("SELECT imdb_id, catalog_title_id, link_status FROM tmdb_candidate WHERE media_type = :media AND tmdb_id = :id FOR UPDATE")
+                .param("media", c.media.resource).param("id", c.id).query { row, _ ->
+                    StoredIdentity(row.getString("imdb_id"), row.getObject("catalog_title_id", UUID::class.java), row.getString("link_status"))
+                }.optional().orElse(null)
+            val identity = resolve(item, existing)
+            if (identity.second) conflicts++
+            val state = identity.first
+            jdbc.sql("""
+                INSERT INTO tmdb_candidate (media_type, tmdb_id, title, primary_date, original_language,
+                    genre_ids, origin_countries, imdb_id, catalog_title_id, link_status, first_seen_at, last_seen_at)
+                VALUES (:media, :id, :title, :date, :language, CAST(:genres AS bigint[]), CAST(:countries AS text[]),
+                    :imdb, :titleId, :status, :now, :now)
+                ON CONFLICT (media_type, tmdb_id) DO UPDATE SET title = EXCLUDED.title,
+                    primary_date = EXCLUDED.primary_date, original_language = EXCLUDED.original_language,
+                    genre_ids = EXCLUDED.genre_ids, origin_countries = EXCLUDED.origin_countries,
+                    imdb_id = EXCLUDED.imdb_id, catalog_title_id = EXCLUDED.catalog_title_id,
+                    link_status = EXCLUDED.link_status, last_seen_at = EXCLUDED.last_seen_at
+            """.trimIndent()).param("media", c.media.resource).param("id", c.id).param("title", c.title)
+                .param("date", c.date, Types.DATE).param("language", c.originalLanguage, Types.VARCHAR)
+                .param("genres", c.genreIds.joinToString(",", "{", "}"))
+                .param("countries", c.originCountries.joinToString(",", "{", "}"))
+                .param("imdb", state.imdbId, Types.VARCHAR).param("titleId", state.titleId, Types.OTHER)
+                .param("status", state.status).param("now", now).update()
+        }
+        return conflicts
     }
 
     private fun resolve(item: TmdbObservation, existing: StoredIdentity?): Pair<StoredIdentity, Boolean> {
