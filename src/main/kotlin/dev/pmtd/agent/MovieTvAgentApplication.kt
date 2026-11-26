@@ -27,6 +27,7 @@ import dev.pmtd.agent.discovery.importTvmazeSchedule
 import dev.pmtd.agent.recommendation.RecommendationRepository
 import dev.pmtd.agent.recommendation.AudienceDecision
 import dev.pmtd.agent.recommendation.ImdbRatingsSnapshot
+import dev.pmtd.agent.recommendation.ScoredRecommendation
 import dev.pmtd.agent.recommendation.classifyAudience
 import dev.pmtd.agent.notification.LineDelivery
 import dev.pmtd.agent.notification.LineGateway
@@ -250,7 +251,7 @@ private fun runRecommendationPreview(args: Array<String>) {
     val command = args.filter { it.startsWith("--recommend-") }
     val pairs = command.map { it.substringBefore('=') to it.substringAfter('=', "") }
     val keys = pairs.map { it.first }
-    val allowed = setOf("--recommend-from", "--recommend-to", "--recommend-limit", "--recommend-imdb-ratings",
+    val allowed = setOf("--recommend-from", "--recommend-to", "--recommend-limit", "--recommend-page", "--recommend-imdb-ratings",
         "--recommend-imdb-date", "--recommend-tmdb-context")
     require(keys.size == keys.toSet().size && keys.all { it in allowed } &&
         "--recommend-from" in keys && "--recommend-to" in keys) {
@@ -262,6 +263,9 @@ private fun runRecommendationPreview(args: Array<String>) {
     validateTmdbWindow(from, to)
     val limit = options["--recommend-limit"]?.toIntOrNull() ?: if ("--recommend-limit" in options) null else 5
     require(limit != null && limit in 1..10) { "Recommendation limit must be between 1 and 10" }
+    val pageRequested = "--recommend-page" in options
+    val page = if (pageRequested) options.getValue("--recommend-page").toIntOrNull() else 1
+    require(page != null && page > 0) { "Recommendation page must be a positive integer up to ${Int.MAX_VALUE}" }
     val snapshotFile = options["--recommend-imdb-ratings"]
     val snapshotDate = options["--recommend-imdb-date"]?.let(::parseTmdbDate)
     val today = LocalDate.now(java.time.ZoneOffset.UTC)
@@ -293,16 +297,24 @@ private fun runRecommendationPreview(args: Array<String>) {
     val snapshot = if (snapshotFile != null && snapshotDate != null) {
         ImdbRatingsSnapshot.load(Path.of(snapshotFile), snapshotDate, candidates.mapNotNull { it.candidate.imdbId }.toSet())
     } else null
-    val decisions = candidates.groupBy { classifyAudience(it.candidate, snapshot, today) }
+    val resultPage = buildRecommendationPage(candidates, snapshot, today, page, limit)
     println("This product uses the TMDB API but is not endorsed or certified by TMDB.")
     if (snapshot != null) println("Information courtesy of IMDb (https://www.imdb.com). Used with permission.")
-    val shortlist = decisions[AudienceDecision.SHORTLIST].orEmpty().sortedByDescending {
-        (snapshot?.ratings?.get(it.candidate.imdbId)?.votes ?: 0L) >= 1_000
-    }.take(limit)
-    val review = decisions[AudienceDecision.REVIEW].orEmpty().take(limit)
-    if (shortlist.isEmpty()) println("No recommendations meet the shortlist requirements.")
-    for ((heading, results) in listOf("Shortlist" to shortlist, "For manual review" to review)) {
-        if (results.isEmpty()) continue
+    if (pageRequested) {
+        println("Page $page (up to $limit titles per list). Totals for relevance-qualified candidates:")
+        for ((label, decision) in listOf("Shortlisted" to AudienceDecision.SHORTLIST,
+            "For manual review" to AudienceDecision.REVIEW, "Skipped by audience rules" to AudienceDecision.SKIP)) {
+            val counts = resultPage.totals[decision].orEmpty()
+            println("$label: ${counts["movie"] ?: 0} movies, ${counts["tv"] ?: 0} TV series")
+        }
+    } else if (resultPage.shortlist.isEmpty()) {
+        println("No recommendations meet the shortlist requirements.")
+    }
+    for ((heading, results) in listOf("Shortlist" to resultPage.shortlist, "For manual review" to resultPage.review)) {
+        if (results.isEmpty()) {
+            if (pageRequested) println("$heading: no titles on page $page.")
+            continue
+        }
         println(heading)
         results.forEachIndexed { index, result ->
             val item = result.candidate
@@ -328,6 +340,34 @@ private fun runRecommendationPreview(args: Array<String>) {
             }
         }
     }
+}
+
+internal data class RecommendationPage(
+    val shortlist: List<ScoredRecommendation>,
+    val review: List<ScoredRecommendation>,
+    val totals: Map<AudienceDecision, Map<String, Int>>,
+)
+
+internal fun buildRecommendationPage(
+    candidates: List<ScoredRecommendation>,
+    snapshot: ImdbRatingsSnapshot?,
+    today: LocalDate,
+    page: Int,
+    limit: Int,
+): RecommendationPage {
+    require(page > 0 && limit in 1..10)
+    val decisions = candidates.groupBy { classifyAudience(it.candidate, snapshot, today) }
+    val offset = (page.toLong() - 1) * limit
+    fun pageOf(items: List<ScoredRecommendation>): List<ScoredRecommendation> {
+        if (offset >= items.size) return emptyList()
+        val end = minOf(offset + limit, items.size.toLong())
+        return items.subList(offset.toInt(), end.toInt())
+    }
+    val shortlist = decisions[AudienceDecision.SHORTLIST].orEmpty().sortedByDescending {
+        (snapshot?.ratings?.get(it.candidate.imdbId)?.votes ?: 0L) >= 1_000
+    }
+    val totals = decisions.mapValues { (_, items) -> items.groupingBy { it.candidate.media }.eachCount() }
+    return RecommendationPage(pageOf(shortlist), pageOf(decisions[AudienceDecision.REVIEW].orEmpty()), totals)
 }
 
 private fun runTmdbEnrichment(args: Array<String>) {

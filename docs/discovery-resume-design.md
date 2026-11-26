@@ -378,3 +378,78 @@ separate counts by media and eligibility, then assess a bounded TV identity
 pass. Completing capped days requires a coverage decision beyond retrying
 the same query. No test suite, delivery, or new migration ran during this
 operational assessment. No commit was created.
+
+### Candidate review pagination proposal
+
+The discovery implementation and live assessment evidence were committed as
+`db99813` on 2026-11-26. The user requested continuing with broader review.
+Both lists filled in the live assessment and the identity batch processed
+movies only. More output capacity and better TV coverage address different
+limits.
+
+Propose adding `--recommend-page=<positive integer>` to the existing read-only
+preview. The existing `--recommend-limit` remains the page size for each list,
+with a maximum of ten. Page 1 contains the current first results. With the page
+option, print full counts by outcome and media type before pagination, including
+audience skips among relevance-qualified candidates. Label empty pages clearly.
+Each invocation uses its own read-only snapshot. Reuse the same date range and
+IMDb file for a multi-page review and report that data changes can shift pages.
+
+The change would affect preview argument parsing and rendering in
+`MovieTvAgentApplication.kt`, the recommendation preview tests, and the README.
+Ranking, audience rules, PostgreSQL schema and dependencies remain unchanged.
+Validate stable order and totals for synthetic mixed-media inputs, page
+boundaries and oversized page numbers, and the default preview and invalid
+argument paths with the packaged CLI. Rollback is a code revert.
+
+Simply raising both output limits would expand the list but make it harder to
+review in batches. A private export could provide a fixed snapshot across
+pages, at the cost of adding a new report format and file-writing interface.
+The current proposal uses terminal output for small review batches. A later
+bounded TV identity pass merits its own live authorization and would address
+the input imbalance observed in the first assessment.
+
+The user approved G2 for the new preview option and its output behavior on
+2026-11-26.
+
+Implemented pagination and full counts in the existing preview, with usage
+documented in the README. The delegated tester ran
+`gradlew.bat --offline --no-daemon test bootJar` and all 84 tests passed.
+Synthetic tests cover stable ordering, mixed-media totals, independent page
+boundaries and large page numbers. Seven packaged CLI checks passed. Five
+rejected invalid page arguments, and the default and explicit first-page
+forms advanced to the expected missing-profile error. The packaged checks
+covered argument handling. No database-backed rendering, provider calls,
+or PostgreSQL suite ran during that offline validation. Pagination has no
+commit yet.
+
+After the user approved continuing, the delegated tester verified rendered
+output using the packaged JAR and a synthetic dataset in
+`pmtd_agent_test.pmtd_test_page_3836f7580e32`. The non-web migration invocation
+targeted V7, with all seven versions verified. Four checks passed using
+six synthetic rated titles, seven mixed-media candidates, and a local
+synthetic IMDb TSV. Default output kept its original first results without
+totals. Explicit pages 1 and 2 showed the expected rows and equal full totals
+by outcome and media type. The schema is retained for inspection. No
+application database or provider was used for this verification.
+
+The user authorized the read-only application preview on 2026-11-26.
+Preflight verified `pmtd_agent.pmtd`, role `pmtd_app`, and V1–V7. The
+packaged preview used `--recommend-from=2026-11-01`,
+`--recommend-to=2026-11-21`, `--recommend-limit=10`, pages 1–3 and the
+existing local IMDb snapshot dated November 26 UTC. It stopped after all
+40 reviewable titles were displayed. All pages reported the same totals,
+and no title appeared twice.
+
+| Outcome | Movies | TV series |
+| --- | ---: | ---: |
+| Shortlist | 12 | 0 |
+| Manual review | 25 | 3 |
+| Skipped by audience rules | 15 | 6 |
+
+The additional pages exposed 20 titles beyond the earlier capped output.
+The totals describe relevance-qualified titles in the current pool. The
+earlier 126 unchecked TV candidates and 16 capped source days still
+limit the discovery evidence. Title details are in a private ignored report.
+This run used the read-only preview and required no provider requests or
+new migrations. No test suite or new commit was created for this run.

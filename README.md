@@ -189,6 +189,14 @@ more than two days old is treated as stale. Running without a snapshot produces
 only manual-review candidates. Check the linked synopsis and format before
 selecting any title for delivery.
 
+Add `--recommend-page=1` to show the total movies and TV series in each review
+outcome before pagination, including relevance-qualified titles skipped by the
+audience rules. Use `--recommend-page=2` for the next batch in each list.
+`--recommend-limit` controls the page size for each list, up to ten titles.
+Reuse the same dates and IMDb snapshot across pages. Each invocation reads a
+fresh database snapshot, so changes to candidate data or feedback can shift
+the results.
+
 Manual review includes a TMDB reviews link. If a live TMDB lookup is approved,
 add `--recommend-tmdb-context` with the existing local TMDB read token. This
 fetches synopsis and any TMDB audience score with a vote count for manual-review
