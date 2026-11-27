@@ -9,7 +9,11 @@ internal data class RecommendationCandidate(
     val language: String?, val genres: List<Long>, val countries: List<String>,
     val imdbId: String? = null,
 )
-internal data class ScoredRecommendation(val candidate: RecommendationCandidate, val score: Int)
+internal data class ScoredRecommendation(
+    val candidate: RecommendationCandidate,
+    val score: Int,
+    val supportedGenres: List<Long> = emptyList(),
+)
 
 internal object RecommendationScorer {
     private const val SCALE = 1_000_000L
@@ -38,7 +42,8 @@ internal object RecommendationScorer {
             val genres = candidate.genres.distinct()
             if (genres.isEmpty()) return@mapNotNull null
             val score = (genres.sumOf { scores[candidate.media to it] ?: 0L } / genres.size).toInt()
-            if (score < THRESHOLD) null else ScoredRecommendation(candidate, score)
+            if (score < THRESHOLD) null
+            else ScoredRecommendation(candidate, score, genres.filter { (scores[candidate.media to it] ?: 0L) > 0 })
         }.sortedWith(
             compareByDescending<ScoredRecommendation> { it.score }
                 .thenByDescending { it.candidate.language == "en" }

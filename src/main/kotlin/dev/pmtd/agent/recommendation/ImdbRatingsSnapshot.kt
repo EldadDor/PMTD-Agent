@@ -50,9 +50,26 @@ internal fun classifyAudience(
     snapshot: ImdbRatingsSnapshot?,
     today: LocalDate,
 ): AudienceDecision {
-    if (snapshot == null || snapshot.date !in today.minusDays(2)..today) return AudienceDecision.REVIEW
-    val rating = snapshot.ratings[candidate.imdbId] ?: return AudienceDecision.REVIEW
+    val rating = currentAudienceRating(candidate, snapshot, today) ?: return AudienceDecision.REVIEW
     if (rating.score < BigDecimal("6.5")) return AudienceDecision.SKIP
-    val needsFormatReview = candidate.genres.any { it == 99L || (candidate.media == "tv" && it == 10764L) }
-    return if (rating.votes < 100 || needsFormatReview) AudienceDecision.REVIEW else AudienceDecision.SHORTLIST
+    return if (rating.votes < 100 || needsFormatReview(candidate)) AudienceDecision.REVIEW else AudienceDecision.SHORTLIST
 }
+
+internal fun audienceReviewReason(
+    candidate: RecommendationCandidate,
+    snapshot: ImdbRatingsSnapshot?,
+    today: LocalDate,
+): String {
+    val reasons = mutableListOf<String>()
+    val rating = currentAudienceRating(candidate, snapshot, today)
+    if (rating == null) reasons += "No current IMDb audience rating is available."
+    else if (rating.votes < 100) reasons += "IMDb audience evidence is sparse."
+    if (needsFormatReview(candidate)) reasons += "The format also needs a manual check."
+    return reasons.joinToString(" ")
+}
+
+private fun currentAudienceRating(candidate: RecommendationCandidate, snapshot: ImdbRatingsSnapshot?, today: LocalDate) =
+    snapshot?.takeIf { it.date in today.minusDays(2)..today }?.ratings?.get(candidate.imdbId)
+
+private fun needsFormatReview(candidate: RecommendationCandidate): Boolean =
+    candidate.genres.any { it == 99L || (candidate.media == "tv" && it == 10764L) }

@@ -26,5 +26,5 @@ times after the manual full run.
 The live assessment exercised TMDB resume and identity processing. TVmaze
 identity, season and episode work remain on the roadmap.
 
-The initial Spark explanation screen is complete. Adapter design and the
-planned comparison across model sizes remain on the Phase 1F roadmap.
+The initial Spark explanation screen and laptop adapter verification are
+complete. The comparison across model sizes remains open.

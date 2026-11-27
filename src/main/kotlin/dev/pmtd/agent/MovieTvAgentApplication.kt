@@ -26,8 +26,11 @@ import dev.pmtd.agent.discovery.TvmazeScheduleImport
 import dev.pmtd.agent.discovery.importTvmazeSchedule
 import dev.pmtd.agent.recommendation.RecommendationRepository
 import dev.pmtd.agent.recommendation.AudienceDecision
+import dev.pmtd.agent.recommendation.DEFAULT_RECOMMENDATION_REASON
 import dev.pmtd.agent.recommendation.ImdbRatingsSnapshot
+import dev.pmtd.agent.recommendation.LocalRecommendationExplainer
 import dev.pmtd.agent.recommendation.ScoredRecommendation
+import dev.pmtd.agent.recommendation.audienceReviewReason
 import dev.pmtd.agent.recommendation.classifyAudience
 import dev.pmtd.agent.notification.LineDelivery
 import dev.pmtd.agent.notification.LineGateway
@@ -252,7 +255,7 @@ private fun runRecommendationPreview(args: Array<String>) {
     val pairs = command.map { it.substringBefore('=') to it.substringAfter('=', "") }
     val keys = pairs.map { it.first }
     val allowed = setOf("--recommend-from", "--recommend-to", "--recommend-limit", "--recommend-page", "--recommend-imdb-ratings",
-        "--recommend-imdb-date", "--recommend-tmdb-context")
+        "--recommend-imdb-date", "--recommend-tmdb-context", "--recommend-explain-local")
     require(keys.size == keys.toSet().size && keys.all { it in allowed } &&
         "--recommend-from" in keys && "--recommend-to" in keys) {
         "Provide one from date, one to date, and each optional argument at most once"
@@ -275,8 +278,10 @@ private fun runRecommendationPreview(args: Array<String>) {
     require(snapshotDate == null || snapshotDate <= today) { "IMDb snapshot date cannot be in the future" }
     val includeTmdb = "--recommend-tmdb-context" in command
     require("--recommend-tmdb-context" !in options || includeTmdb) { "Use --recommend-tmdb-context without a value" }
+    val explainLocal = "--recommend-explain-local" in command
+    require("--recommend-explain-local" !in options || explainLocal) { "Use --recommend-explain-local without a value" }
     val appArgs = args.filterNot { it.startsWith("--recommend-") }.toTypedArray()
-    val (candidates, tmdb) = try {
+    val (candidates, tmdb, ollamaOrigin) = try {
         SpringApplicationBuilder(MovieTvAgentApplication::class.java).web(WebApplicationType.NONE)
             .initializers({ context -> context.environment.propertySources.addFirst(
                 MapPropertySource("recommendationPreviewCommand", mapOf(
@@ -289,7 +294,10 @@ private fun runRecommendationPreview(args: Array<String>) {
                 val provider = if (includeTmdb) TmdbDiscovery(
                     context.environment.getRequiredProperty("PMTD_TMDB_READ_TOKEN"), requestLimit = limit * 3,
                 ) else null
-                context.getBean(RecommendationRepository::class.java).preview(from, to) to provider
+                val origin = if (explainLocal) {
+                    context.environment.getProperty("PMTD_OLLAMA_BASE_URL", "http://127.0.0.1:11434")
+                } else null
+                Triple(context.getBean(RecommendationRepository::class.java).preview(from, to), provider, origin)
             }
     } catch (_: Exception) {
         throw IllegalStateException("Recommendation preview failed. Check the postgres configuration and any requested TMDB token.")
@@ -298,6 +306,7 @@ private fun runRecommendationPreview(args: Array<String>) {
         ImdbRatingsSnapshot.load(Path.of(snapshotFile), snapshotDate, candidates.mapNotNull { it.candidate.imdbId }.toSet())
     } else null
     val resultPage = buildRecommendationPage(candidates, snapshot, today, page, limit)
+    val explainer = ollamaOrigin?.let(LocalRecommendationExplainer::create)
     println("This product uses the TMDB API but is not endorsed or certified by TMDB.")
     if (snapshot != null) println("Information courtesy of IMDb (https://www.imdb.com). Used with permission.")
     if (pageRequested) {
@@ -320,7 +329,11 @@ private fun runRecommendationPreview(args: Array<String>) {
             val item = result.candidate
             val title = item.title.replace(Regex("[\\p{Cc}\\p{Cf}\\p{Zl}\\p{Zp}]"), " ").trim()
             val dateLabel = if (item.media == "movie") "primary release" else "series premiere"
-            println("${index + 1}. $title - $dateLabel ${item.date}. Shares supported genres with highly rated history.")
+            val reason = explainer?.let {
+                val reviewReason = if (heading == "For manual review") audienceReviewReason(item, snapshot, today) else null
+                it.explain(result, reviewReason)
+            } ?: DEFAULT_RECOMMENDATION_REASON
+            println("${index + 1}. $title - $dateLabel ${item.date}. $reason")
             val rating = snapshot?.ratings?.get(item.imdbId)
             if (snapshot != null && rating != null) println("   IMDb ${rating.score}/10, ${rating.votes} votes (snapshot ${snapshot.date}).")
             else println("   IMDb audience rating unavailable.")

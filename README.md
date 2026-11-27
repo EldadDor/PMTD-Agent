@@ -197,6 +197,15 @@ Reuse the same dates and IMDb snapshot across pages. Each invocation reads a
 fresh database snapshot, so changes to candidate data or feedback can shift
 the results.
 
+Add `--recommend-explain-local` to try local explanations for up to the first
+three displayed titles, starting with the shortlist. Set
+`PMTD_OLLAMA_BASE_URL` to the approved laptop Ollama HTTP origin when running
+from the desktop. The default is `http://127.0.0.1:11434`. The preview uses the
+installed `SparkLLM/Spark-X2.6-4B:latest` model. It sends only named genre
+matches and any applicable audience review caveat. The app writes the final
+explanation from the selected facts and falls back to its fixed reason if
+the model is unavailable or returns unusable output.
+
 Manual review includes a TMDB reviews link. If a live TMDB lookup is approved,
 add `--recommend-tmdb-context` with the existing local TMDB read token. This
 fetches synopsis and any TMDB audience score with a vote count for manual-review

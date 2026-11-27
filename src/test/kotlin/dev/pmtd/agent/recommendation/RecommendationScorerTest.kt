@@ -37,6 +37,14 @@ class RecommendationScorerTest {
     }
 
     @Test
+    fun `supported genres include only positively supported distinct candidate genres without changing score`() {
+        val evidence = (1L..3L).map { rated(it, 10, 18) }
+        val result = RecommendationScorer.rank(evidence, listOf(candidate(1, listOf(18, 35, 18))), 5).single()
+        assertThat(result.score).isEqualTo(500_000)
+        assertThat(result.supportedGenres).containsExactly(18L)
+    }
+
+    @Test
     fun `threshold is inclusive at 035 and floors fixed point division`() {
         val positive = (1L..9L).map { rated(it, 10, 18) }
         val negatives = listOf(rated(20, 1, 18), rated(21, 1, 18), rated(22, 1, 18), rated(23, 4, 18))

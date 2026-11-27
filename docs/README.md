@@ -8,7 +8,9 @@ Review before each task and update after it. Last reviewed: 2026-11-26 (Asia/Jer
 
 ## Completed
 
-- **P1F-02:** Spark-X2.6-4B passed the initial synthetic explanation screen with thinking disabled. Six answers were usable and five improved on the baseline. [Run evidence](llm-explanation-assessment.md#thinking-disabled-follow-up)
+- **P1F-03:** The opt-in adapter passed 93 offline tests and two authorized synthetic laptop previews. Its model selections showed no advantage over deterministic wording from the same facts in these fixtures. [Laptop verification](llm-explanation-adapter-proposal.md#laptop-verification-and-comparison)
+
+- **P1F-02:** Spark-X2.6-4B passed the initial synthetic explanation screen with thinking disabled. Six answers were usable and five improved on the generic baseline. Assessment and pagination are in local commit `85503e4`. [Run evidence](llm-explanation-assessment.md#thinking-disabled-follow-up)
 
 - **Phase 1E:** G3 and G4 approved on 2026-11-25. The V6 follow-up was pushed as `aa51381`. Live verification confirmed colored LINE delivery and independent interest and watched status. [Closure evidence](archive/complete_phases.md#phase-1e--notifications-and-feedback).
 
