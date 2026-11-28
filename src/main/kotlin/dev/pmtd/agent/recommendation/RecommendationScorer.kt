@@ -13,6 +13,8 @@ internal data class ScoredRecommendation(
     val candidate: RecommendationCandidate,
     val score: Int,
     val supportedGenres: List<Long> = emptyList(),
+    val actorCast: ActorCastEvidence? = null,
+    val actorAdjustment: Int = 0,
 )
 
 internal object RecommendationScorer {
@@ -20,7 +22,7 @@ internal object RecommendationScorer {
     private const val THRESHOLD = 350_000
     private val preferredCountries = setOf("US", "GB", "AU")
 
-    fun rank(ratings: List<RatedEvidence>, candidates: List<RecommendationCandidate>, limit: Int? = null): List<ScoredRecommendation> {
+    fun rank(ratings: List<RatedEvidence>, candidates: List<RecommendationCandidate>, limit: Int? = null, includeBelowThreshold: Boolean = false): List<ScoredRecommendation> {
         require(limit == null || limit in 1..10) { "Recommendation limit must be between 1 and 10" }
         data class Totals(var positive: Long = 0, var negative: Long = 0, var positiveTitles: Int = 0)
         val profiles = mutableMapOf<Pair<String, Long>, Totals>()
@@ -42,7 +44,7 @@ internal object RecommendationScorer {
             val genres = candidate.genres.distinct()
             if (genres.isEmpty()) return@mapNotNull null
             val score = (genres.sumOf { scores[candidate.media to it] ?: 0L } / genres.size).toInt()
-            if (score < THRESHOLD) null
+            if (!includeBelowThreshold && score < THRESHOLD) null
             else ScoredRecommendation(candidate, score, genres.filter { (scores[candidate.media to it] ?: 0L) > 0 })
         }.sortedWith(
             compareByDescending<ScoredRecommendation> { it.score }

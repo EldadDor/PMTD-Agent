@@ -44,6 +44,9 @@ internal data class TmdbCandidate(
     val originCountries: List<String>,
 )
 
+internal data class TmdbCastMember(val personId: Long, val billingOrder: Int?)
+internal data class TmdbPersonMatch(val id: Long, val name: String, val knownFor: List<String>)
+
 internal data class TmdbResults(val candidates: List<TmdbCandidate>, val morePages: Boolean, val pagesFetched: Int)
 internal data class TmdbAudienceContext(val score: java.math.BigDecimal?, val votes: Long?, val synopsis: String?)
 
@@ -127,6 +130,43 @@ internal class TmdbDiscovery(
         val imdbId = optionalText(root, "imdb_id")?.takeIf { it.isNotEmpty() } ?: return null
         require(imdbId.matches(Regex("tt[0-9]+"))) { "Invalid IMDb identity reported by TMDB" }
         return imdbId
+    }
+
+    fun cast(media: TmdbMedia, id: Long): List<TmdbCastMember> {
+        require(id > 0)
+        val endpoint = if (media == TmdbMedia.MOVIE) "credits" else "aggregate_credits"
+        val path = "/3/${media.resource}/$id/$endpoint"
+        val root = request("credits") { it.uri(path) }
+        require(positiveId(root.path("id")) == id) { "Unexpected credits identity" }
+        val cast = root.path("cast")
+        require(cast.isArray && cast.size() <= 500) { "Invalid or oversized cast" }
+        val members = cast.toList().map { node ->
+            require(node.isObject) { "Invalid cast member" }
+            val order = node.path("order")
+            val billing = if (order.isMissingNode || order.isNull) null else {
+                require(order.isIntegralNumber && order.canConvertToInt() && order.asInt() >= 0) { "Invalid billing order" }
+                order.asInt()
+            }
+            TmdbCastMember(positiveId(node.path("id")), billing)
+        }
+        require(members.map { it.personId }.distinct().size == members.size) { "Duplicate cast identity" }
+        return members
+    }
+
+    fun searchPerson(name: String): List<TmdbPersonMatch> {
+        require(name.isNotBlank() && name.length <= 200 && name.none { it.isISOControl() }) { "Invalid person search" }
+        val root = request("person search") { req -> req.uri { it.path("/3/search/person")
+            .queryParam("query", name).queryParam("include_adult", false).queryParam("page", 1).build() } }
+        val results = root.path("results")
+        require(results.isArray && results.size() <= 20) { "Invalid person search response" }
+        return results.toList().map { node ->
+            val display = optionalText(node, "name")?.replace(CONTROL, " ")?.trim()?.take(200)
+            require(!display.isNullOrBlank()) { "Invalid person name" }
+            val known = optionalArray(node, "known_for").mapNotNull { item ->
+                (optionalText(item, "title") ?: optionalText(item, "name"))?.replace(CONTROL, " ")?.trim()?.take(200)
+            }.take(3)
+            TmdbPersonMatch(positiveId(node.path("id")), display, known)
+        }
     }
 
     fun audienceContext(media: TmdbMedia, id: Long): TmdbAudienceContext {

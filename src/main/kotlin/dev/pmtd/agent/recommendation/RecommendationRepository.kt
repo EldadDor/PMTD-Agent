@@ -13,14 +13,14 @@ import org.springframework.transaction.support.TransactionTemplate
 
 @Service
 @Profile("postgres")
-internal class RecommendationRepository(private val jdbc: JdbcClient, transactionManager: PlatformTransactionManager) {
+internal class RecommendationRepository(private val jdbc: JdbcClient, transactionManager: PlatformTransactionManager, private val actorStore: ActorDataStore) {
     private val snapshot = TransactionTemplate(transactionManager).apply {
         isReadOnly = true
         isolationLevel = TransactionDefinition.ISOLATION_REPEATABLE_READ
         propagationBehavior = TransactionDefinition.PROPAGATION_REQUIRES_NEW
     }
 
-    fun preview(from: LocalDate, to: LocalDate, limit: Int? = null): List<ScoredRecommendation> {
+    fun preview(from: LocalDate, to: LocalDate, limit: Int? = null, actors: Boolean = false): List<ScoredRecommendation> {
         validateTmdbWindow(from, to)
         require(limit == null || limit in 1..10) { "Recommendation limit must be between 1 and 10" }
         return checkNotNull(snapshot.execute {
@@ -94,7 +94,12 @@ internal class RecommendationRepository(private val jdbc: JdbcClient, transactio
             val watched = watchedQuery?.let { sql ->
                 jdbc.sql(sql).query { row, _ -> row.getString("media_type") to row.getLong("tmdb_id") }.list().toSet()
             }.orEmpty()
-            RecommendationScorer.rank(history, candidates.filterNot { (it.media to it.tmdbId) in watched }, limit)
+            val eligible = candidates.filterNot { (it.media to it.tmdbId) in watched }
+            val ranked = RecommendationScorer.rank(history, eligible, limit, includeBelowThreshold = actors)
+            if (!actors) ranked else {
+                val evidence = actorStore.evidence(java.time.Instant.now())
+                ranked.map { it.copy(actorCast = evidence[it.candidate.media to it.candidate.tmdbId] ?: ActorCastEvidence(false, emptyList())) }
+            }
         })
     }
 }

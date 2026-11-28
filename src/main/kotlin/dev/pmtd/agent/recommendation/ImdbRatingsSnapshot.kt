@@ -73,3 +73,8 @@ private fun currentAudienceRating(candidate: RecommendationCandidate, snapshot: 
 
 private fun needsFormatReview(candidate: RecommendationCandidate): Boolean =
     candidate.genres.any { it == 99L || (candidate.media == "tv" && it == 10764L) }
+
+internal fun strongActorAudience(candidate: RecommendationCandidate, snapshot: ImdbRatingsSnapshot?, today: LocalDate): Boolean {
+    val rating = currentAudienceRating(candidate, snapshot, today) ?: return false
+    return rating.score >= BigDecimal("7.5") && rating.votes >= 1_000
+}

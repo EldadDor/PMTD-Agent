@@ -30,6 +30,13 @@ import dev.pmtd.agent.recommendation.DEFAULT_RECOMMENDATION_REASON
 import dev.pmtd.agent.recommendation.ImdbRatingsSnapshot
 import dev.pmtd.agent.recommendation.LocalRecommendationExplainer
 import dev.pmtd.agent.recommendation.ScoredRecommendation
+import dev.pmtd.agent.recommendation.ActorDataStore
+import dev.pmtd.agent.recommendation.ActorCastEvidence
+import dev.pmtd.agent.recommendation.ActorPreferenceCredit
+import dev.pmtd.agent.recommendation.ActorPreferenceScore
+import dev.pmtd.agent.recommendation.strongActorAudience
+import dev.pmtd.agent.recommendation.parseActorPreferences
+import dev.pmtd.agent.discovery.withResumeLock
 import dev.pmtd.agent.recommendation.audienceReviewReason
 import dev.pmtd.agent.recommendation.classifyAudience
 import dev.pmtd.agent.notification.LineDelivery
@@ -44,6 +51,10 @@ import java.nio.file.Path
 class MovieTvAgentApplication
 
 fun main(args: Array<String>) {
+    if (args.any { it.startsWith("--actor-") }) {
+        runActorCommand(args)
+        return
+    }
     if (args.any { it.startsWith("--tmdb-resume-") || it.startsWith("--tmdb-identity-") }) {
         runTmdbResume(args)
         return
@@ -148,6 +159,79 @@ fun main(args: Array<String>) {
     }
 }
 
+private fun runActorCommand(args: Array<String>) {
+    val commands = args.filter { it.startsWith("--actor-") }
+    require(args.none { it.startsWith("--tmdb-") || it.startsWith("--recommend-") || it.startsWith("--line-") ||
+        it.startsWith("--tvmaze-") || it.startsWith("--import-imdb") || it == "--imdb-stats" }) { "Use only one command" }
+    val keys = commands.map { it.substringBefore('=') }
+    require(keys.size == keys.toSet().size) { "Provide each option once" }
+    val options = commands.associate { it.substringBefore('=') to it.substringAfter('=', "") }
+    val mode = keys.toSet()
+    val search = mode == setOf("--actor-person-search")
+    val importing = mode == setOf("--actor-preference-import")
+    val remove = mode == setOf("--actor-preference-remove")
+    val credits = mode == setOf("--actor-credits-from", "--actor-credits-to", "--actor-credits-limit")
+    val roleBase = setOf("--actor-role-media", "--actor-role-title", "--actor-role-person")
+    val roleSet = mode == roleBase + "--actor-role-importance"
+    val roleRemove = mode == roleBase + "--actor-role-remove"
+    require(search || importing || remove || credits || roleSet || roleRemove) { "Invalid actor command" }
+    require(!roleRemove || "--actor-role-remove" in commands) { "Use role remove without a value" }
+    val name = if (search) options.getValue("--actor-person-search") else null
+    require(name == null || (name.isNotBlank() && name.length <= 200 && name.none { it.isISOControl() })) { "Invalid person search" }
+    val preferences = if (importing) parseActorPreferences(Path.of(options.getValue("--actor-preference-import"))) else null
+    fun positive(key: String): Long {
+        val value = options.getValue(key)
+        require(value.matches(Regex("[0-9]+"))) { "Expected a positive ID" }
+        return requireNotNull(value.toLongOrNull()?.takeIf { it > 0 }) { "Expected a positive ID" }
+    }
+    val preferenceId = if (remove) positive("--actor-preference-remove") else null
+    val media = if (roleSet || roleRemove) options.getValue("--actor-role-media") else null
+    require(media == null || media in setOf("movie", "tv")) { "Invalid media" }
+    val title = if (roleSet || roleRemove) positive("--actor-role-title") else null
+    val person = if (roleSet || roleRemove) positive("--actor-role-person") else null
+    val role = if (roleSet) options.getValue("--actor-role-importance") else null
+    require(role == null || role in setOf("major", "supporting", "unknown")) { "Invalid role importance" }
+    val from = if (credits) parseTmdbDate(options.getValue("--actor-credits-from")) else null
+    val to = if (credits) parseTmdbDate(options.getValue("--actor-credits-to")) else null
+    if (from != null && to != null) validateTmdbWindow(from, to)
+    val limit = if (credits) options.getValue("--actor-credits-limit").toIntOrNull() else null
+    require(!credits || limit != null && limit in 1..20) { "Credit limit must be between 1 and 20" }
+    val appArgs = args.filterNot { it in commands }.toTypedArray()
+    SpringApplicationBuilder(MovieTvAgentApplication::class.java).web(WebApplicationType.NONE)
+        .initializers({ context -> context.environment.propertySources.addFirst(MapPropertySource("actorCommand", mapOf(
+            "spring.flyway.enabled" to false, "spring.sql.init.mode" to "never"))) }).run(*appArgs).use { context ->
+            if (search) {
+                val source = TmdbDiscovery(context.environment.getRequiredProperty("PMTD_TMDB_READ_TOKEN"), requestLimit = 3)
+                val matches = source.searchPerson(requireNotNull(name))
+                println("This product uses the TMDB API but is not endorsed or certified by TMDB.")
+                matches.forEach { println("${it.id}: ${it.name} — ${it.knownFor.joinToString(", ")}") }
+            } else {
+                require("postgres" in context.environment.activeProfiles) { "The postgres profile is required" }
+                val store = context.getBean(ActorDataStore::class.java)
+                when {
+                    importing -> { store.importPreferences(requireNotNull(preferences)); println("Preferences imported: ${preferences.size}.") }
+                    remove -> { store.removePreference(requireNotNull(preferenceId)); println("Preference removal complete.") }
+                    roleSet || roleRemove -> { store.setRole(requireNotNull(media),requireNotNull(title),requireNotNull(person),role); println("Role override updated.") }
+                    credits -> {
+                        val source = TmdbDiscovery(context.environment.getRequiredProperty("PMTD_TMDB_READ_TOKEN"), requestLimit = 60)
+                        val ds = context.getBean(javax.sql.DataSource::class.java)
+                        withResumeLock(ds) { lock ->
+                            var completed = 0
+                            for ((kind, id) in store.creditWork(requireNotNull(from), requireNotNull(to), requireNotNull(limit), Instant.now())) {
+                                check(source.hasRequestBudget()) { "Credit processing stopped at budget" }
+                                val members = source.cast(kind, id)
+                                check(lock.isValid(2)) { "Discovery lock connection lost" }
+                                store.saveCast(kind, id, members, Instant.now())
+                                completed++
+                            }
+                            println("Credit snapshots completed: $completed.")
+                        }
+                    }
+                }
+            }
+        }
+}
+
 private fun runTmdbResume(args: Array<String>) {
     val commands = args.filter { it.startsWith("--tmdb-resume-") || it.startsWith("--tmdb-identity-") }
     require(args.none { it == "--imdb-stats" || it.startsWith("--import-imdb") || it.startsWith("--tvmaze-") ||
@@ -156,13 +240,17 @@ private fun runTmdbResume(args: Array<String>) {
     val keys = commands.map { it.substringBefore('=') }
     require(keys.size == keys.toSet().size) { "Provide each option once" }
     val values = commands.associate { it.substringBefore('=') to it.substringAfter('=', "") }
-    val identity = keys.toSet() == setOf("--tmdb-identity-batch")
+    val identity = keys.toSet() == setOf("--tmdb-identity-batch") ||
+        keys.toSet() == setOf("--tmdb-identity-batch", "--tmdb-identity-media")
     val newJob = keys.toSet() == setOf("--tmdb-resume-from", "--tmdb-resume-to")
     val resume = keys.toSet() == setOf("--tmdb-resume-job") ||
         keys.toSet() == setOf("--tmdb-resume-job", "--tmdb-resume-retry-capped")
     require(identity || newJob || resume) { "Provide a date window, a job ID, or an identity batch" }
     val limit = if (identity) values.getValue("--tmdb-identity-batch").toIntOrNull() else null
     require(!identity || limit != null && limit in 1..20) { "Identity batch must be between 1 and 20" }
+    val media = values["--tmdb-identity-media"]?.let { value ->
+        requireNotNull(TmdbMedia.entries.singleOrNull { it.resource == value }) { "Identity media must be tv or movie" }
+    }
     require("--tmdb-resume-retry-capped" !in keys || "--tmdb-resume-retry-capped" in commands) { "Use retry flag without a value" }
     val from = if (newJob) parseTmdbDate(values.getValue("--tmdb-resume-from")) else null
     val to = if (newJob) parseTmdbDate(values.getValue("--tmdb-resume-to")) else null
@@ -179,7 +267,7 @@ private fun runTmdbResume(args: Array<String>) {
             val store = context.getBean(TmdbResumeStore::class.java)
             val dataSource = context.getBean(javax.sql.DataSource::class.java)
             println("This product uses the TMDB API but is not endorsed or certified by TMDB.")
-            if (identity) runIdentityBatch(store, source, dataSource, requireNotNull(limit))
+            if (identity) runIdentityBatch(store, source, dataSource, requireNotNull(limit), media)
             else runResumeJob(store, source, dataSource, job, from, to, "--tmdb-resume-retry-capped" in commands)
         }
 }
@@ -255,7 +343,7 @@ private fun runRecommendationPreview(args: Array<String>) {
     val pairs = command.map { it.substringBefore('=') to it.substringAfter('=', "") }
     val keys = pairs.map { it.first }
     val allowed = setOf("--recommend-from", "--recommend-to", "--recommend-limit", "--recommend-page", "--recommend-imdb-ratings",
-        "--recommend-imdb-date", "--recommend-tmdb-context", "--recommend-explain-local")
+        "--recommend-imdb-date", "--recommend-tmdb-context", "--recommend-explain-local", "--recommend-actors")
     require(keys.size == keys.toSet().size && keys.all { it in allowed } &&
         "--recommend-from" in keys && "--recommend-to" in keys) {
         "Provide one from date, one to date, and each optional argument at most once"
@@ -278,6 +366,8 @@ private fun runRecommendationPreview(args: Array<String>) {
     require(snapshotDate == null || snapshotDate <= today) { "IMDb snapshot date cannot be in the future" }
     val includeTmdb = "--recommend-tmdb-context" in command
     require("--recommend-tmdb-context" !in options || includeTmdb) { "Use --recommend-tmdb-context without a value" }
+    val actorAware = "--recommend-actors" in command
+    require("--recommend-actors" !in options || actorAware) { "Use --recommend-actors without a value" }
     val explainLocal = "--recommend-explain-local" in command
     require("--recommend-explain-local" !in options || explainLocal) { "Use --recommend-explain-local without a value" }
     val appArgs = args.filterNot { it.startsWith("--recommend-") }.toTypedArray()
@@ -297,7 +387,7 @@ private fun runRecommendationPreview(args: Array<String>) {
                 val origin = if (explainLocal) {
                     context.environment.getProperty("PMTD_OLLAMA_BASE_URL", "http://127.0.0.1:11434")
                 } else null
-                Triple(context.getBean(RecommendationRepository::class.java).preview(from, to), provider, origin)
+                Triple(context.getBean(RecommendationRepository::class.java).preview(from, to, actors = actorAware), provider, origin)
             }
     } catch (_: Exception) {
         throw IllegalStateException("Recommendation preview failed. Check the postgres configuration and any requested TMDB token.")
@@ -305,7 +395,8 @@ private fun runRecommendationPreview(args: Array<String>) {
     val snapshot = if (snapshotFile != null && snapshotDate != null) {
         ImdbRatingsSnapshot.load(Path.of(snapshotFile), snapshotDate, candidates.mapNotNull { it.candidate.imdbId }.toSet())
     } else null
-    val resultPage = buildRecommendationPage(candidates, snapshot, today, page, limit)
+    val scoredCandidates = if (actorAware) rankWithActors(candidates, snapshot, today) else candidates
+    val resultPage = buildRecommendationPage(scoredCandidates, snapshot, today, page, limit, actorAware)
     val explainer = ollamaOrigin?.let(LocalRecommendationExplainer::create)
     println("This product uses the TMDB API but is not endorsed or certified by TMDB.")
     if (snapshot != null) println("Information courtesy of IMDb (https://www.imdb.com). Used with permission.")
@@ -334,6 +425,20 @@ private fun runRecommendationPreview(args: Array<String>) {
                 it.explain(result, reviewReason)
             } ?: DEFAULT_RECOMMENDATION_REASON
             println("${index + 1}. $title - $dateLabel ${item.date}. $reason")
+            if (actorAware) {
+                val cast = result.actorCast
+                if (cast == null || !cast.fresh) println("   Actor credits unavailable or stale.")
+                else if (cast.actors.isEmpty()) println("   No scored actor matched the available cast.")
+                else cast.actors.forEach { actor ->
+                    val influence = when {
+                        actor.role.name == "UNKNOWN" -> "uncertain influence"
+                        actor.score > 5 -> "positive preference"
+                        actor.score < 5 -> "negative preference"
+                        else -> "neutral preference"
+                    }
+                    println("   Actor ${actor.personId}: $influence, ${actor.role.name.lowercase()} role (${if (actor.overridden) "user-confirmed" else "estimated"}).")
+                }
+            }
             val rating = snapshot?.ratings?.get(item.imdbId)
             if (snapshot != null && rating != null) println("   IMDb ${rating.score}/10, ${rating.votes} votes (snapshot ${snapshot.date}).")
             else println("   IMDb audience rating unavailable.")
@@ -361,15 +466,31 @@ internal data class RecommendationPage(
     val totals: Map<AudienceDecision, Map<String, Int>>,
 )
 
+internal fun rankWithActors(candidates: List<ScoredRecommendation>, snapshot: ImdbRatingsSnapshot?, today: LocalDate): List<ScoredRecommendation> =
+    candidates.mapNotNull { item ->
+        val evidence = item.actorCast ?: ActorCastEvidence(false, emptyList())
+        val credits = if (evidence.fresh) evidence.actors.map { ActorPreferenceCredit(it.score, it.role) } else emptyList()
+        val result = ActorPreferenceScore.adjust(item.score, credits, strongActorAudience(item.candidate, snapshot, today))
+        if (result.score < 350_000) null else item.copy(score = result.score, actorAdjustment = result.adjustment)
+    }
+
 internal fun buildRecommendationPage(
     candidates: List<ScoredRecommendation>,
     snapshot: ImdbRatingsSnapshot?,
     today: LocalDate,
     page: Int,
     limit: Int,
+    actorAware: Boolean = false,
 ): RecommendationPage {
     require(page > 0 && limit in 1..10)
-    val decisions = candidates.groupBy { classifyAudience(it.candidate, snapshot, today) }
+    val ordered = if (actorAware) candidates.sortedWith(compareByDescending<ScoredRecommendation> {
+        (snapshot?.ratings?.get(it.candidate.imdbId)?.votes ?: 0L) >= 1_000
+    }.thenByDescending { it.score }
+        .thenByDescending { it.candidate.language == "en" }
+        .thenByDescending { item -> item.candidate.countries.any { it in setOf("US", "GB", "AU") } }
+        .thenByDescending { it.candidate.date }
+        .thenBy { it.candidate.media }.thenBy { it.candidate.tmdbId }) else candidates
+    val decisions = ordered.groupBy { classifyAudience(it.candidate, snapshot, today) }
     val offset = (page.toLong() - 1) * limit
     fun pageOf(items: List<ScoredRecommendation>): List<ScoredRecommendation> {
         if (offset >= items.size) return emptyList()

@@ -4,7 +4,7 @@ import java.time.Instant
 import java.util.UUID
 import javax.sql.DataSource
 
-private inline fun <T> withResumeLock(dataSource: DataSource, action: (java.sql.Connection) -> T): T {
+internal inline fun <T> withResumeLock(dataSource: DataSource, action: (java.sql.Connection) -> T): T {
     dataSource.connection.use { connection ->
         val acquired = connection.prepareStatement("SELECT pg_try_advisory_lock(1347245126, 2)").use { s ->
             s.executeQuery().use { r -> r.next() && r.getBoolean(1) }
@@ -63,14 +63,14 @@ internal fun runResumeJob(store: TmdbResumeStore, source: TmdbDiscovery, dataSou
     }
 }
 
-internal fun runIdentityBatch(store: TmdbResumeStore, source: TmdbDiscovery, dataSource: DataSource, limit: Int) {
+internal fun runIdentityBatch(store: TmdbResumeStore, source: TmdbDiscovery, dataSource: DataSource, limit: Int, media: TmdbMedia? = null) {
     withResumeLock(dataSource) { lockConnection ->
         store.reconcileIdentity()
         var done = 0
         var failed = 0
         var budgetStopped = false
         val outcomes = mutableMapOf<String, Int>()
-        for (candidate in store.identityPending(limit)) {
+        for (candidate in store.identityPending(limit, media)) {
             if (!source.hasRequestBudget()) { budgetStopped = true; break }
             val version = store.identityVersion(candidate)
             val imdb = try { source.imdbId(candidate) } catch (_: Exception) {

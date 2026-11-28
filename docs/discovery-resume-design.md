@@ -453,3 +453,103 @@ earlier 126 unchecked TV candidates and 16 capped source days still
 limit the discovery evidence. Title details are in a private ignored report.
 This run used the read-only preview and required no provider requests or
 new migrations. No test suite or new commit was created for this run.
+
+
+### Bounded TV identity proposal
+
+Reviewed 2026-11-27. The 126 unchecked TV candidates and 16 capped days are
+observations from November 26, not current database counts. The existing
+identity command orders pending work by media type and ID, so unattempted
+movies precede TV; it has no media selector. Running a few existing batches
+therefore cannot reliably assess the TV backlog. Capped single-day retries
+repeat the same bounded query and do not establish full coverage. A separate
+coverage design is needed before claiming those days complete.
+
+**G2 approved on 2026-11-27.** Add optional `--tmdb-identity-media=tv|movie` alongside
+`--tmdb-identity-batch=1..20`. Without it, preserve the existing selection
+order and behavior. With it, select only that media type while preserving
+pending-before-failed ordering, attempt ordering, locking, request limits,
+identity conflict handling and stop-on-error behavior. Reject the option
+without an identity batch or with invalid values. The queue includes all
+dates, including older candidates; filtering by media does not restrict it to
+the November review window. No schema, dependency or ranking change.
+
+Change the CLI parser, identity command and store selection, README and focused
+synthetic tests. Verify default compatibility, each media filter, invalid and
+mixed arguments, ordering and batch limits with offline tests and packaged CLI
+checks. No database or live provider is needed for those checks. Rollback is a
+code revert. An alternative is processing the whole existing queue, but that
+requires many more provider requests before reaching TV; manually changing queue
+state would compromise its ordering and evidence.
+
+After implementation and validation, separately request a bounded live run:
+read-only preflight of `pmtd_agent.pmtd` and V1–V7, then at most three TV-only
+batches of 20 under existing per-invocation limits, stopping on errors. Report
+aggregate outcomes and remaining work; a preview or additional batches require
+separate authorization. This proposed live run makes provider requests and
+application-database writes. It is not authorized by the G2 decision.
+
+
+The filter was implemented after G2 approval. The delegated tester ran
+`gradlew.bat --offline --no-daemon test bootJar`: 94 tests passed, none failed
+or skipped. The initial sandbox attempt could not reach the Gradle loopback
+daemon; the elevated retry passed. Six packaged CLI checks verified default,
+TV and movie forms reached the missing-profile guard, and invalid media, a
+missing batch and duplicate media were rejected. A synthetic PostgreSQL test
+for queue selection, ordering and limits compiled but has not been run; it
+requires separate authorization for a disposable target. No database or
+provider was contacted. No commit was created.
+
+Proposed remaining verification: run the focused PostgreSQL test in a fresh
+disposable schema under `pmtd_agent_test` using synthetic fixtures, applying
+the existing V1–V7 migrations there. Retain the schema for inspection. This
+requires separate authorization for that database target and migration run.
+
+On 2026-11-27 the user approved the focused PostgreSQL test in a fresh
+disposable schema in `pmtd_agent_test`, including existing V1–V7 migrations;
+the schema is to be retained. This does not authorize an application database
+run or provider requests.
+
+The delegated tester verified the configured test endpoint, `pmtd_agent_test`
+and `pmtd_app`, then created the fresh, previously absent and empty schema
+`pmtd_agent_test.pmtd_test_identity_91047cc95586`. Existing V1–V7 migrations
+were applied and verified. `gradlew.bat --offline --no-daemon postgresTest
+--tests '*PostgresPersistenceTest.identity work filters media while retaining priority ordering and limit'`
+passed one test with no failures or skips; fixture queue writes rolled back.
+The schema remains for inspection. No application database or provider was
+contacted. The server reported its container-side address separately from the
+configured published endpoint; both were checked before schema creation.
+
+The proposed TV-only batches reconcile all legacy unchecked candidates into
+the queue before selection; that reconciliation can write queue entries for
+both media types even when the batch selects TV only.
+
+On 2026-11-27 the user authorized the read-only preflight and up to three
+TV-only identity batches of 20 against `pmtd_agent.pmtd`, stopping on errors.
+
+The authorized TV assessment ran on 2026-11-27. Read-only preflight confirmed
+the configured `10.100.102.12:5432` endpoint, `pmtd_agent.pmtd`, role
+`pmtd_app`, and successful V1–V7. PostgreSQL reported its container-side
+address `172.24.0.2`. Before the run, 126 TV and 749 movie identities were
+pending. Three packaged `--tmdb-identity-batch=20 --tmdb-identity-media=tv`
+invocations each completed 20 checks without errors; all 60 were unmatched to
+the local catalog, and 41 had provider-supplied IMDb IDs. Aggregate postflight
+showed 66 TV and 749 movie work items pending, with 60 completed TV checks.
+No discovery scan, recommendation preview or migration was run. The 16 capped
+single-day observations remain from November 26 and were not reassessed.
+
+
+On 2026-11-27 the user authorized a read-only paginated recommendation preview
+for November 1–21 using the existing November 26 IMDb snapshot. Five pages
+were read from `pmtd_agent.pmtd`; the command disables Flyway and uses read-only
+connections. Every page reported the same totals and no title was duplicated.
+The results comprised 12 shortlisted movies and 7 TV series, 25 movies and
+25 TV series for manual review, and 15 movies and 14 TV series skipped by
+audience rules. Against the previous 40 reviewable titles, the 69 reviewable
+titles included all 40 previous results plus 29 TV series: 7 shortlisted and
+22 for manual review. Eight additional TV series were audience skips. The same
+window and IMDb file were used, but each page reads its own database snapshot;
+these counts do not establish complete provider coverage. The private ignored
+report is `private/p1f-candidate-pages-after-tv-2026-11-27.txt`. No provider
+requests, migrations, or test suite ran in this preview. The remaining 66 TV
+identity work items and 16 previously capped days still limit coverage.

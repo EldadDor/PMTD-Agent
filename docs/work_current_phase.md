@@ -1,6 +1,6 @@
 # Current phase
 
-Last reviewed: 2026-11-26 (Asia/Jerusalem)
+Last reviewed: 2026-11-29 (Asia/Jerusalem)
 
 **Phase 1F — Deferred discovery, AI and MVP acceptance**
 
@@ -9,7 +9,9 @@ Phase 1E closed with G4 approval after delivery of the V6 follow-up.
 
 | ID | Task / scope | Status | Gate | Request / decision / evidence | Last reviewed |
 | --- | --- | --- | --- | --- | --- |
-| P1F-01 | Review manual discovery coverage and safe resume rules | In progress | — | Discovery and [live assessment](discovery-resume-design.md#live-assessment-results) are recorded in `db99813`. G2-approved [pagination](discovery-resume-design.md#candidate-review-pagination-proposal) passed offline and disposable checks. The user authorized the application preview, which displayed all 40 reviewable titles across three pages. TV identity and capped days remain open. | 2026-11-26 |
+| P1F-05 | Review initialization and SQL; prepare a separate maintenance refactoring plan | In progress | — | User requested the review and standalone plan on 2026-11-29 (G1); inspect Spring wiring and SQL, then validate the document and links. No application changes. | 2026-11-29 |
+| P1F-01 | Review manual discovery coverage and safe resume rules | In progress | — | G2 approved on 2026-11-27; identity media filter implemented and offline checks passed. The focused disposable PostgreSQL test passed on 2026-11-27; the authorized TV assessment processed 60 identities on 2026-11-27, leaving 66 TV items pending; see [bounded TV identity proposal](discovery-resume-design.md#bounded-tv-identity-proposal). The approved follow-up preview displayed 69 reviewable titles, including 29 additional TV series; the user reviewed pages 1–3 and added explanations. A private assessment identifies recommendation-quality follow-up. TV identity and capped days remain open. | 2026-11-28 |
+| P1F-04 | Add actor preference signals to recommendation ranking | In progress | — | User requested actor-aware MVP ranking on 2026-11-28; G0 scope and G1 intake authorized by the request; G2 approved for synthetic scoring on 2026-11-28. [Synthetic scoring](actor-preference-proposal.md#synthetic-implementation-and-verification) passed 99 offline tests; [Opt-in preview and V8](actor-preference-proposal.md#implementation-and-offline-checks) implemented; 110 offline tests passed. Full disposable PostgreSQL validation through V8 passed 44 tests on 2026-11-28; V8 applied and verified on `pmtd_agent.pmtd` on 2026-11-28 after user approval. Actor preferences and live cast collection remain outstanding. | 2026-11-28 |
 
 TMDB fetches at most two pages and checks IMDb identity on at most ten
 candidates per media type. It records page counts and truncation per run.

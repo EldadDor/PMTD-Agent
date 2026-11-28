@@ -123,6 +123,38 @@ Truncated runs leave results unread. The command disables Flyway and stores
 source observations, not recommendations. Other PostgreSQL profile startups
 normally run Flyway and would apply any pending migration.
 
+### Experimental actor-aware preview
+
+**Migration caution:** A regular PostgreSQL-profile application startup runs
+Flyway and can apply pending V8. Obtain separate authorization for the chosen
+database before such a startup.
+
+After V8 is separately approved and applied to the chosen database, a local
+UTF-8 TSV headed `tmdb_person_id<TAB>score` can hold manually confirmed TMDB
+person IDs and integer scores from 0 to 10. Keep it in an ignored private
+location. Scores of 5 are neutral; missing preferences are unknown. Import
+upserts the listed IDs and leaves omitted IDs unchanged. These operations and
+live TMDB requests require separate authorization for the target.
+
+```powershell
+java -jar build/libs/pmtd-agent-0.0.1-SNAPSHOT.jar '--spring.profiles.active=postgres,local' '--actor-person-search=<name>'
+java -jar build/libs/pmtd-agent-0.0.1-SNAPSHOT.jar '--spring.profiles.active=postgres,local' '--actor-preference-import=<private-tsv-path>'
+java -jar build/libs/pmtd-agent-0.0.1-SNAPSHOT.jar '--spring.profiles.active=postgres,local' --actor-preference-remove=<person-id>
+java -jar build/libs/pmtd-agent-0.0.1-SNAPSHOT.jar '--spring.profiles.active=postgres,local' --actor-role-media=movie --actor-role-title=<title-id> --actor-role-person=<person-id> --actor-role-importance=supporting
+java -jar build/libs/pmtd-agent-0.0.1-SNAPSHOT.jar '--spring.profiles.active=postgres,local' --actor-role-media=movie --actor-role-title=<title-id> --actor-role-person=<person-id> --actor-role-remove
+java -jar build/libs/pmtd-agent-0.0.1-SNAPSHOT.jar '--spring.profiles.active=postgres,local' --actor-credits-from=2026-11-01 --actor-credits-to=2026-11-21 --actor-credits-limit=20
+java -jar build/libs/pmtd-agent-0.0.1-SNAPSHOT.jar '--spring.profiles.active=postgres,local' --recommend-from=2026-11-01 --recommend-to=2026-11-21 '--recommend-imdb-ratings=<private-snapshot>' --recommend-imdb-date=2026-11-26 --recommend-actors
+```
+
+Review search results and choose the person ID; names do not automatically
+identify people. Credits use TMDB's movie or aggregate series endpoints. The
+billing-based major/supporting labels are estimates and can be overridden;
+unknown or stale credits are not evidence an actor is absent. Preference data
+is never sent to TMDB. The flag affects only this preview; ordinary preview
+and LINE preparation retain their current ranking. A movie or series with no
+supported genre remains outside the experimental preview even when it includes
+a preferred actor. The scoring weights and audience threshold are provisional.
+
 ### Resumable TMDB discovery
 
 After V7 is separately approved and applied to the selected database, create a
@@ -132,13 +164,16 @@ manual discovery job using an inclusive window of at most 31 days:
 java -jar build/libs/pmtd-agent-0.0.1-SNAPSHOT.jar '--spring.profiles.active=postgres,local' --tmdb-resume-from=2026-11-01 --tmdb-resume-to=2026-11-21
 java -jar build/libs/pmtd-agent-0.0.1-SNAPSHOT.jar '--spring.profiles.active=postgres,local' --tmdb-resume-job=<job-uuid>
 java -jar build/libs/pmtd-agent-0.0.1-SNAPSHOT.jar '--spring.profiles.active=postgres,local' --tmdb-identity-batch=20
+java -jar build/libs/pmtd-agent-0.0.1-SNAPSHOT.jar '--spring.profiles.active=postgres,local' --tmdb-identity-batch=20 --tmdb-identity-media=tv
 ```
 
 Retain the printed job ID to resume pending or failed units. An unsplittable
 capped day stays incomplete; add `--tmdb-resume-retry-capped` to a resume
 command to retry it explicitly. Identity checks are processed separately in
 batches of at most 20. Scan completion describes observed pages at that time,
-not an immutable provider snapshot or completion of identity work. These
+not an immutable provider snapshot or completion of identity work. The optional
+identity media filter accepts `tv` or `movie` and selects queued candidates across
+all dates; without it, the existing queue order applies. These
 commands disable Flyway and require separately authorized live provider calls
 and database writes on the specific target.
 

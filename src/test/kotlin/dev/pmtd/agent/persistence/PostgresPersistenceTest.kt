@@ -1,6 +1,13 @@
 package dev.pmtd.agent.persistence
 
 import dev.pmtd.agent.MovieTvAgentApplication
+import dev.pmtd.agent.discovery.TmdbCastMember
+import dev.pmtd.agent.recommendation.ActorCastEvidence
+import dev.pmtd.agent.recommendation.ActorDataStore
+import dev.pmtd.agent.recommendation.ActorRoleEvidence
+import dev.pmtd.agent.recommendation.ActorRoleImportance
+import org.junit.jupiter.api.MethodOrderer
+import org.junit.jupiter.api.TestMethodOrder
 import dev.pmtd.agent.discovery.RatedTitle
 import dev.pmtd.agent.discovery.RatedLookup
 import dev.pmtd.agent.discovery.RatedTitleEnrichment
@@ -69,6 +76,7 @@ import org.springframework.web.client.RestClient
 /** Never run by `test`. Requires an authorized, existing, empty disposable schema. No cleanup/drop is performed. */
 @Tag("postgres")
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
+@TestMethodOrder(MethodOrderer.MethodName::class)
 class PostgresPersistenceTest {
     @TempDir
     lateinit var fixtureDirectory: Path
@@ -630,6 +638,41 @@ class PostgresPersistenceTest {
     }
 
     @Test
+    fun `identity work filters media while retaining priority ordering and limit`() {
+        val store = context.getBean(TmdbResumeStore::class.java)
+        transactions.executeWithoutResult { status ->
+            // Isolate the queue within a transaction; restore all pre-existing rows afterward.
+            jdbc.sql("UPDATE tmdb_identity_work SET state = 'done'").update()
+            jdbc.sql("""
+                INSERT INTO tmdb_candidate(media_type, tmdb_id, title, link_status, first_seen_at, last_seen_at)
+                VALUES ('movie', 9927701, 'Synthetic movie', 'not_checked', now(), now()),
+                       ('tv', 9927702, 'Synthetic TV pending two', 'not_checked', now(), now()),
+                       ('tv', 9927701, 'Synthetic TV pending one', 'not_checked', now(), now()),
+                       ('tv', 9927703, 'Synthetic TV failed', 'not_checked', now(), now()),
+                       ('tv', 9927704, 'Synthetic TV done', 'not_checked', now(), now())
+            """.trimIndent()).update()
+            jdbc.sql("""
+                INSERT INTO tmdb_identity_work(media_type, tmdb_id, state, last_attempt_at)
+                VALUES ('movie', 9927701, 'pending', NULL),
+                       ('tv', 9927701, 'pending', NULL),
+                       ('tv', 9927702, 'pending', NULL),
+                       ('tv', 9927703, 'failed', '2020-01-01T00:00:00Z'),
+                       ('tv', 9927704, 'done', NULL)
+            """.trimIndent()).update()
+            assertThat(store.identityPending(20).map { it.media to it.id }).containsExactly(
+                TmdbMedia.MOVIE to 9927701L, TmdbMedia.TV to 9927701L,
+                TmdbMedia.TV to 9927702L, TmdbMedia.TV to 9927703L,
+            )
+            assertThat(store.identityPending(2, TmdbMedia.TV).map { it.id }).containsExactly(9927701L, 9927702L)
+            assertThat(store.identityPending(20, TmdbMedia.TV).map { it.id }).containsExactly(9927701L, 9927702L, 9927703L)
+            assertThat(store.identityPending(20, TmdbMedia.MOVIE).map { it.id }).containsExactly(9927701L)
+            assertThatThrownBy { store.identityPending(0, TmdbMedia.TV) }.isInstanceOf(IllegalArgumentException::class.java)
+            assertThatThrownBy { store.identityPending(21, TmdbMedia.TV) }.isInstanceOf(IllegalArgumentException::class.java)
+            status.setRollbackOnly()
+        }
+    }
+
+    @Test
     fun `TMDB identity work reconciles legacy unchecked candidates and preserves source namespaces`() {
         val store = context.getBean(TmdbResumeStore::class.java)
         jdbc.sql("""
@@ -987,6 +1030,89 @@ class PostgresPersistenceTest {
         assertThat(feedbackState(998703)).isEmpty()
         repo.accept(event)
         assertThat(feedbackState(998703)).containsExactly(null to true)
+    }
+
+    // Existing V1-V7 tests run first; actor tests can also run individually.
+    private fun migrateActorSchema() {
+        if (context.getBean(Flyway::class.java).info().current().version.version != "8") {
+            context.close()
+            context = startContext(flywayTarget = "8")
+        }
+        assertThat(context.getBean(Flyway::class.java).info().current().version.version).isEqualTo("8")
+    }
+    private val actorStore get() = context.getBean(ActorDataStore::class.java)
+    private val actorNow = Instant.parse("2030-01-10T00:00:00Z")
+
+    private fun actorCandidate(media: String, id: Long, date: LocalDate = LocalDate.of(2039, 1, 1)) {
+        jdbc.sql("""INSERT INTO tmdb_candidate(media_type,tmdb_id,title,primary_date,original_language,genre_ids,origin_countries,imdb_id,link_status,first_seen_at,last_seen_at)
+            VALUES (:media,:id,'Synthetic',:date,'en','{991111}','{US}',:imdb,'unmatched',now(),now())""")
+            .param("media", media).param("id", id).param("date", date).param("imdb", "tt$id").update()
+    }
+
+    @Test
+    fun `zz preferences update atomically without deleting omitted actors and enforce score constraints`() {
+        migrateActorSchema()
+        actorStore.importPreferences(mapOf(91001L to 0, 91002L to 5))
+        actorStore.importPreferences(mapOf(91001L to 10))
+        val rows = jdbc.sql("SELECT tmdb_person_id,score FROM actor_preference WHERE tmdb_person_id IN (91001,91002) ORDER BY tmdb_person_id")
+            .query { r, _ -> r.getLong(1) to r.getInt(2) }.list()
+        assertThat(rows).containsExactly(91001L to 10, 91002L to 5)
+        assertThatThrownBy { actorStore.importPreferences(linkedMapOf(91003L to 5, 91004L to 11)) }.isInstanceOf(RuntimeException::class.java)
+        assertThat(jdbc.sql("SELECT count(*) FROM actor_preference WHERE tmdb_person_id IN (91003,91004)").query(Long::class.java).single()).isZero()
+        actorStore.removePreference(91001)
+        assertThat(jdbc.sql("SELECT count(*) FROM actor_preference WHERE tmdb_person_id=91002").query(Long::class.java).single()).isEqualTo(1)
+    }
+
+    @Test
+    fun `zz fresh snapshots replace cast atomically and overrides do not fabricate membership`() {
+        migrateActorSchema()
+        actorCandidate("movie", 92001); actorCandidate("tv", 92001)
+        actorStore.importPreferences(mapOf(92011L to 10, 92012L to 0, 92013L to 5))
+        actorStore.setRole("movie", 92001, 92011, "supporting")
+        actorStore.setRole("movie", 92001, 92013, "major")
+        actorStore.saveCast(TmdbMedia.MOVIE, 92001, listOf(TmdbCastMember(92011, 0), TmdbCastMember(92012, 4)), actorNow)
+        actorStore.saveCast(TmdbMedia.TV, 92001, emptyList(), actorNow)
+        val evidence = actorStore.evidence(actorNow)
+        assertThat(evidence["movie" to 92001L]!!.fresh).isTrue()
+        assertThat(evidence["movie" to 92001L]!!.actors).containsExactlyInAnyOrder(
+            ActorRoleEvidence(92011, 10, ActorRoleImportance.SUPPORTING, true),
+            ActorRoleEvidence(92012, 0, ActorRoleImportance.SUPPORTING, false),
+        )
+        assertThat(evidence["tv" to 92001L]).isEqualTo(ActorCastEvidence(true, emptyList()))
+        assertThat(actorStore.evidence(actorNow.plusSeconds(7 * 86400))["movie" to 92001L]!!.fresh).isTrue()
+        assertThat(actorStore.evidence(actorNow.plusSeconds(7 * 86400 + 1))["movie" to 92001L]).isEqualTo(ActorCastEvidence(false, emptyList()))
+        assertThat(actorStore.evidence(actorNow.minusSeconds(1))["movie" to 92001L]).isEqualTo(ActorCastEvidence(false, emptyList()))
+        jdbc.sql("UPDATE tmdb_cast_snapshot SET cast_count = 3 WHERE media_type = 'movie' AND tmdb_id = 92001").update()
+        assertThat(actorStore.evidence(actorNow)["movie" to 92001L]).isEqualTo(ActorCastEvidence(false, emptyList()))
+        jdbc.sql("UPDATE tmdb_cast_snapshot SET cast_count = 2 WHERE media_type = 'movie' AND tmdb_id = 92001").update()
+
+        assertThatThrownBy { transactions.executeWithoutResult {
+            actorStore.saveCast(TmdbMedia.MOVIE, 92001, listOf(TmdbCastMember(92013, 1)), actorNow.plusSeconds(1))
+            throw IllegalStateException("synthetic rollback")
+        } }.isInstanceOf(IllegalStateException::class.java)
+        assertThat(actorStore.evidence(actorNow)["movie" to 92001L]!!.actors).containsExactlyInAnyOrderElementsOf(evidence["movie" to 92001L]!!.actors)
+        actorStore.saveCast(TmdbMedia.MOVIE, 92001, listOf(TmdbCastMember(92013, 1)), actorNow)
+        assertThat(actorStore.evidence(actorNow)["movie" to 92001L]).isEqualTo(ActorCastEvidence(true,
+            listOf(ActorRoleEvidence(92013, 5, ActorRoleImportance.MAJOR, true))))
+        actorStore.setRole("movie", 92001, 92013, null)
+        assertThat(actorStore.evidence(actorNow)["movie" to 92001L]!!.actors.single().overridden).isFalse()
+    }
+
+    @Test
+    fun `zz opt in preview reads actor evidence without changing default or database`() {
+        migrateActorSchema()
+        val date = LocalDate.of(2041, 1, 1)
+        actorCandidate("movie", 93001, date)
+        actorStore.importPreferences(mapOf(93011L to 10))
+        actorStore.saveCast(TmdbMedia.MOVIE, 93001, listOf(TmdbCastMember(93011, 0)), Instant.now())
+        val repo = context.getBean(RecommendationRepository::class.java)
+        val before = jdbc.sql("SELECT count(*) FROM tmdb_cast_member").query(Long::class.java).single()
+        assertThat(repo.preview(date, date)).isEmpty()
+        val first = repo.preview(date, date, actors = true)
+        assertThat(first).hasSize(1)
+        assertThat(first.single().actorCast!!.actors.single().personId).isEqualTo(93011)
+        assertThat(repo.preview(date, date, actors = true)).isEqualTo(first)
+        assertThat(jdbc.sql("SELECT count(*) FROM tmdb_cast_member").query(Long::class.java).single()).isEqualTo(before)
     }
 
     private fun lineFeedbackRepository() = LineFeedbackRepository(jdbc, context.getBean(PlatformTransactionManager::class.java))

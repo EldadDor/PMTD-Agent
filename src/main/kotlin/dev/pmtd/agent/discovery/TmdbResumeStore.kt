@@ -89,11 +89,14 @@ internal class TmdbResumeStore(private val jdbc: JdbcClient, private val tx: Tra
     fun identityOutcomes(): Map<String, Long> = jdbc.sql("""SELECT c.link_status,count(*) AS n FROM tmdb_identity_work w
         JOIN tmdb_candidate c USING(media_type,tmdb_id) WHERE w.state='done' GROUP BY c.link_status""")
         .query { r, _ -> r.getString("link_status") to r.getLong("n") }.list().toMap()
-    fun identityPending(limit: Int): List<TmdbCandidate> {
+    fun identityPending(limit: Int, media: TmdbMedia? = null): List<TmdbCandidate> {
         require(limit in 1..20)
-        return jdbc.sql("""SELECT c.* FROM tmdb_identity_work w JOIN tmdb_candidate c USING(media_type,tmdb_id)
-            WHERE w.state IN ('pending','failed') ORDER BY CASE w.state WHEN 'pending' THEN 0 ELSE 1 END,
-            w.last_attempt_at NULLS FIRST,w.media_type,w.tmdb_id LIMIT :limit""").param("limit", limit).query { r, _ -> candidate(r) }.list()
+        val mediaFilter = if (media == null) "" else " AND w.media_type = :media"
+        val query = jdbc.sql("""SELECT c.* FROM tmdb_identity_work w JOIN tmdb_candidate c USING(media_type,tmdb_id)
+            WHERE w.state IN ('pending','failed')$mediaFilter ORDER BY CASE w.state WHEN 'pending' THEN 0 ELSE 1 END,
+            w.last_attempt_at NULLS FIRST,w.media_type,w.tmdb_id LIMIT :limit""").param("limit", limit)
+        if (media != null) query.param("media", media.resource)
+        return query.query { r, _ -> candidate(r) }.list()
     }
     private fun candidate(r: java.sql.ResultSet): TmdbCandidate = TmdbCandidate(
         TmdbMedia.entries.single { it.resource == r.getString("media_type") }, r.getLong("tmdb_id"), r.getString("title"),
