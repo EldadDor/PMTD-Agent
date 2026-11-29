@@ -1,0 +1,49 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<queries>
+    <query id="actorDataStore.importPreferences1" update="true"><![CDATA[
+INSERT INTO actor_preference(tmdb_person_id,score,updated_at) VALUES (:id,:score,:now)
+            ON CONFLICT(tmdb_person_id) DO UPDATE SET score=EXCLUDED.score,updated_at=EXCLUDED.updated_at
+    ]]></query>
+    <query id="actorDataStore.removePreference1" update="true"><![CDATA[
+DELETE FROM actor_preference WHERE tmdb_person_id=:id
+    ]]></query>
+    <query id="actorDataStore.setRole1" update="true"><![CDATA[
+DELETE FROM actor_role_override WHERE media_type=:media AND tmdb_id=:title AND tmdb_person_id=:person
+    ]]></query>
+    <query id="actorDataStore.setRole2" update="true"><![CDATA[
+INSERT INTO actor_role_override(media_type,tmdb_id,tmdb_person_id,role_importance,updated_at)
+            VALUES (:media,:title,:person,:role,:now) ON CONFLICT(media_type,tmdb_id,tmdb_person_id)
+            DO UPDATE SET role_importance=EXCLUDED.role_importance,updated_at=EXCLUDED.updated_at
+    ]]></query>
+    <query id="actorDataStore.creditWork1"><![CDATA[
+
+        SELECT c.media_type,c.tmdb_id FROM tmdb_candidate c LEFT JOIN tmdb_cast_snapshot s USING(media_type,tmdb_id)
+        WHERE c.primary_date BETWEEN :from AND :to AND (s.fetched_at IS NULL OR s.fetched_at < :cutoff)
+        ORDER BY CASE WHEN s.fetched_at IS NULL THEN 0 ELSE 1 END,c.primary_date,c.media_type,c.tmdb_id LIMIT :lim
+
+    ]]></query>
+    <query id="actorDataStore.saveCast1"><![CDATA[
+SELECT pg_advisory_xact_lock(1347245126, 1)
+    ]]></query>
+    <query id="actorDataStore.saveCast2" update="true"><![CDATA[
+INSERT INTO tmdb_cast_snapshot(media_type,tmdb_id,fetched_at,source_endpoint,cast_count)
+            VALUES(:media,:id,:now,:source,:count) ON CONFLICT(media_type,tmdb_id) DO UPDATE SET
+            fetched_at=EXCLUDED.fetched_at,source_endpoint=EXCLUDED.source_endpoint,cast_count=EXCLUDED.cast_count
+    ]]></query>
+    <query id="actorDataStore.saveCast3" update="true"><![CDATA[
+DELETE FROM tmdb_cast_member WHERE media_type=:media AND tmdb_id=:id
+    ]]></query>
+    <query id="actorDataStore.saveCast4" update="true"><![CDATA[
+INSERT INTO tmdb_cast_member(media_type,tmdb_id,tmdb_person_id,billing_order) VALUES(:media,:id,:person,:billing)
+    ]]></query>
+    <query id="actorDataStore.evidence1"><![CDATA[
+SELECT s.media_type,s.tmdb_id,s.fetched_at,s.cast_count,COUNT(m.tmdb_person_id) AS actual_count
+            FROM tmdb_cast_snapshot s LEFT JOIN tmdb_cast_member m USING(media_type,tmdb_id)
+            GROUP BY s.media_type,s.tmdb_id,s.fetched_at,s.cast_count
+    ]]></query>
+    <query id="actorDataStore.evidence2"><![CDATA[
+SELECT m.media_type,m.tmdb_id,m.tmdb_person_id,m.billing_order,p.score,o.role_importance
+            FROM tmdb_cast_member m JOIN actor_preference p USING(tmdb_person_id)
+            LEFT JOIN actor_role_override o USING(media_type,tmdb_id,tmdb_person_id)
+    ]]></query>
+</queries>

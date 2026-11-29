@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<queries>
+    <query id="lineDelivery.prepare1" update="true"><![CDATA[
+
+                INSERT INTO notification_delivery(id, retry_key, recipient_id, payload, status, created_at)
+                VALUES (:id, :key, :recipient, :payload, 'prepared', :created)
+
+    ]]></query>
+    <query id="lineDelivery.prepare2" update="true"><![CDATA[
+
+                    INSERT INTO notification_item(id, delivery_id, media_type, tmdb_id, title, position)
+                    VALUES (:id, :delivery, :media, :tmdb, :title, :position)
+
+    ]]></query>
+    <query id="lineDelivery.send1" update="true"><![CDATA[
+
+                UPDATE notification_delivery SET status = 'sending', attempted_at = COALESCE(attempted_at, :now)
+                WHERE id = :id AND recipient_id = :recipient AND (
+                    status = 'prepared' OR
+                    (status = 'uncertain' AND attempted_at > :retry_after)
+                )
+                RETURNING retry_key, payload
+
+    ]]></query>
+    <query id="lineDelivery.send2" update="true"><![CDATA[
+
+                UPDATE notification_delivery SET status = :status, accepted_at = :accepted
+                WHERE id = :id AND status = 'sending'
+
+    ]]></query>
+</queries>

@@ -8,6 +8,13 @@ are available. Messaging is planned. PostgreSQL JDBC is available through the op
 The Spring AI 2.0.2 Ollama starter is present. The default application disables
 chat, embeddings and model pulling. Spark-X2.6-4B is the first laptop Ollama trial.
 
+Runtime SQL statements live in `src/main/resources/queries/*-queries.xml`.
+Each query has a feature-qualified ID and SQL in a CDATA section; writes use
+`update="true"`. The Spring query catalog loads matching resources at startup
+and exposes `getByQueryId`. Query IDs must be unique across files. Use named
+parameters for values. Flyway's versioned migration scripts remain under
+`src/main/resources/db/migration`.
+
 ## Build and test
 
 Requires Java 25. The checked-in Gradle wrapper selects Gradle 9.2.1; no global

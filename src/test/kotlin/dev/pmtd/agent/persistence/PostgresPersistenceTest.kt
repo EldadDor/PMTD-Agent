@@ -18,6 +18,7 @@ import dev.pmtd.agent.discovery.TmdbMedia
 import dev.pmtd.agent.discovery.TmdbObservation
 import dev.pmtd.agent.discovery.TmdbResults
 import dev.pmtd.agent.discovery.TmdbResumeStore
+import dev.pmtd.agent.discovery.ResumeLock
 import dev.pmtd.agent.discovery.DiscoveryUnitState
 import dev.pmtd.agent.discovery.TmdbDiscovery
 import dev.pmtd.agent.discovery.runResumeJob
@@ -717,7 +718,7 @@ class PostgresPersistenceTest {
         response("tv", "first_air_date", from, to, 1, 0, "")
 
         runResumeJob(store, TmdbDiscovery("synthetic-token", builder.build(), requestLimit = 50) { },
-            context.getBean(javax.sql.DataSource::class.java), job, null, null, false)
+            context.getBean(ResumeLock::class.java), job, null, null, false)
 
         server.verify()
         assertThat(store.units(job).count { it.state == DiscoveryUnitState.COMPLETE }).isEqualTo(3)
@@ -737,7 +738,7 @@ class PostgresPersistenceTest {
         server.expect(requestTo(url)).andRespond(withSuccess("""{"page":1,"total_pages":0,"results":[]}""", MediaType.APPLICATION_JSON))
         assertThatThrownBy {
             runResumeJob(store, TmdbDiscovery("synthetic-token", builder.build(), requestLimit = 1) { },
-                context.getBean(javax.sql.DataSource::class.java), job, null, null, false)
+                context.getBean(ResumeLock::class.java), job, null, null, false)
         }.isInstanceOf(IllegalStateException::class.java).hasMessageContaining("incomplete")
         server.verify()
         assertThat(store.units(job).single { it.media == TmdbMedia.MOVIE }.state).isEqualTo(DiscoveryUnitState.COMPLETE)
@@ -765,7 +766,7 @@ class PostgresPersistenceTest {
                         .andRespond(withSuccess("""{"id":$id,"imdb_id":null}""", MediaType.APPLICATION_JSON))
                 }
                 runIdentityBatch(store, TmdbDiscovery("synthetic-token", builder.build(), requestLimit = 60) { },
-                    context.getBean(javax.sql.DataSource::class.java), 20)
+                    context.getBean(ResumeLock::class.java), 20)
                 server.verify()
                 assertThat(jdbc.sql("SELECT count(*) FROM tmdb_identity_work WHERE media_type = 'movie' AND tmdb_id BETWEEN 9918840 AND 9918850 AND state = 'done'")
                     .query(Long::class.java).single()).isEqualTo(11)
@@ -1115,7 +1116,7 @@ class PostgresPersistenceTest {
         assertThat(jdbc.sql("SELECT count(*) FROM tmdb_cast_member").query(Long::class.java).single()).isEqualTo(before)
     }
 
-    private fun lineFeedbackRepository() = LineFeedbackRepository(jdbc, context.getBean(PlatformTransactionManager::class.java))
+    private fun lineFeedbackRepository() = LineFeedbackRepository(jdbc, context.getBean(SqlQueryCatalog::class.java), context.getBean(PlatformTransactionManager::class.java))
 
     private fun feedbackState(tmdbId: Long): List<Pair<String?, Boolean>> = jdbc.sql("""
         SELECT interest_action, watched FROM user_title_feedback WHERE media_type = 'tv' AND tmdb_id = :tmdb

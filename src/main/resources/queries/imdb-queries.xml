@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<queries>
+    <query id="imdb.lockImport"><![CDATA[SELECT pg_advisory_xact_lock(1347245124, 1)]]></query>
+    <query id="imdb.createBatch" update="true"><![CDATA[
+        INSERT INTO imdb_import_batch
+            (id, content_sha256, imported_at, total_rows, inserted_rows, updated_rows, unchanged_rows, invalid_rows)
+        VALUES (:id, :digest, :importedAt, :total, :inserted, :updated, :unchanged, :invalid)
+        ON CONFLICT (content_sha256) DO NOTHING
+    ]]></query>
+    <query id="imdb.findBatch"><![CDATA[SELECT * FROM imdb_import_batch WHERE content_sha256 = :digest]]></query>
+    <query id="imdb.saveRating" update="true"><![CDATA[
+        INSERT INTO imported_rating
+            (imdb_id, rating, rated_on, first_import_id, last_import_id, last_source_row, updated_at)
+        VALUES (:imdbId, :rating, :ratedOn, :importId, :importId, :sourceRow, :updatedAt)
+        ON CONFLICT (imdb_id) DO UPDATE SET rating = EXCLUDED.rating, rated_on = EXCLUDED.rated_on,
+            last_import_id = EXCLUDED.last_import_id, last_source_row = EXCLUDED.last_source_row,
+            updated_at = EXCLUDED.updated_at
+    ]]></query>
+    <query id="imdb.ratingDistribution"><![CDATA[SELECT rating, COUNT(*) AS rating_count FROM imported_rating GROUP BY rating ORDER BY rating]]></query>
+    <query id="imdb.findRating"><![CDATA[SELECT * FROM imported_rating WHERE imdb_id = :imdbId]]></query>
+</queries>

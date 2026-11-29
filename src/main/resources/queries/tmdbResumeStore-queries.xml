@@ -1,0 +1,66 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<queries>
+    <query id="tmdbResumeStore.lock1"><![CDATA[
+SELECT pg_advisory_xact_lock(1347245126, 1)
+    ]]></query>
+    <query id="tmdbResumeStore.createJob1" update="true"><![CDATA[
+INSERT INTO discovery_job (id,date_from,date_to,query_version,created_at) VALUES (:id,:from,:to,'tmdb-en-v1',:now)
+    ]]></query>
+    <query id="tmdbResumeStore.insertUnit1" update="true"><![CDATA[
+INSERT INTO discovery_unit(id,job_id,media_type,date_from,date_to,parent_id,state) VALUES (:id,:job,:media,:from,:to,:parent,'pending')
+    ]]></query>
+    <query id="tmdbResumeStore.units1"><![CDATA[
+SELECT id,parent_id,media_type,date_from,date_to,state,last_attempt_at FROM discovery_unit WHERE job_id=:job ORDER BY media_type,date_from,date_to
+    ]]></query>
+    <query id="tmdbResumeStore.bounds1"><![CDATA[
+SELECT date_from,date_to FROM discovery_job WHERE id=:job
+    ]]></query>
+    <query id="tmdbResumeStore.saveResult1"><![CDATA[
+SELECT job_id FROM discovery_unit WHERE id=:id
+    ]]></query>
+    <query id="tmdbResumeStore.current1"><![CDATA[
+SELECT id,parent_id,media_type,date_from,date_to,state,last_attempt_at FROM discovery_unit WHERE id=:id FOR UPDATE
+    ]]></query>
+    <query id="tmdbResumeStore.insertAttempt1" update="true"><![CDATA[
+INSERT INTO discovery_attempt(id,unit_id,started_at,completed_at,outcome,pages,candidate_count,error_category) VALUES (:id,:unit,:start,:end,:outcome,:pages,:count,:category)
+    ]]></query>
+    <query id="tmdbResumeStore.updateUnit1" update="true"><![CDATA[
+UPDATE discovery_unit SET state=:state,last_attempt_at=GREATEST(:now, COALESCE(last_attempt_at + interval '1 microsecond', :now)),error_category=:category WHERE id=:id
+    ]]></query>
+    <query id="tmdbResumeStore.enqueueUnchecked1" update="true"><![CDATA[
+INSERT INTO tmdb_identity_work(media_type,tmdb_id,state)
+        SELECT media_type,tmdb_id,'pending' FROM tmdb_candidate WHERE link_status='not_checked' ON CONFLICT DO NOTHING
+    ]]></query>
+    <query id="tmdbResumeStore.identityCounts1"><![CDATA[
+SELECT state,count(*) AS n FROM tmdb_identity_work GROUP BY state
+    ]]></query>
+    <query id="tmdbResumeStore.identityOutcomes1"><![CDATA[
+SELECT c.link_status,count(*) AS n FROM tmdb_identity_work w
+        JOIN tmdb_candidate c USING(media_type,tmdb_id) WHERE w.state='done' GROUP BY c.link_status
+    ]]></query>
+    <query id="tmdbResumeStore.identityVersion1"><![CDATA[
+SELECT attempt_count FROM tmdb_identity_work WHERE media_type=:media AND tmdb_id=:id
+    ]]></query>
+    <query id="tmdbResumeStore.recordIdentityOutcome1"><![CDATA[
+SELECT * FROM tmdb_candidate WHERE media_type=:media AND tmdb_id=:id FOR UPDATE
+    ]]></query>
+    <query id="tmdbResumeStore.recordIdentityOutcome2"><![CDATA[
+SELECT link_status FROM tmdb_candidate WHERE media_type=:media AND tmdb_id=:id
+    ]]></query>
+    <query id="tmdbResumeStore.workState1"><![CDATA[
+SELECT state,attempt_count FROM tmdb_identity_work WHERE media_type=:media AND tmdb_id=:id FOR UPDATE
+    ]]></query>
+    <query id="tmdbResumeStore.updateWork1" update="true"><![CDATA[
+UPDATE tmdb_identity_work SET state=:state,last_attempt_at=:now,attempt_count=attempt_count+1 WHERE media_type=:media AND tmdb_id=:id
+    ]]></query>
+    <query id="tmdbResumeStore.identityPendingAll"><![CDATA[
+SELECT c.* FROM tmdb_identity_work w JOIN tmdb_candidate c USING(media_type,tmdb_id)
+            WHERE w.state IN ('pending','failed') ORDER BY CASE w.state WHEN 'pending' THEN 0 ELSE 1 END,
+            w.last_attempt_at NULLS FIRST,w.media_type,w.tmdb_id LIMIT :limit
+    ]]></query>
+    <query id="tmdbResumeStore.identityPendingMedia"><![CDATA[
+SELECT c.* FROM tmdb_identity_work w JOIN tmdb_candidate c USING(media_type,tmdb_id)
+            WHERE w.state IN ('pending','failed') AND w.media_type = :media ORDER BY CASE w.state WHEN 'pending' THEN 0 ELSE 1 END,
+            w.last_attempt_at NULLS FIRST,w.media_type,w.tmdb_id LIMIT :limit
+    ]]></query>
+</queries>

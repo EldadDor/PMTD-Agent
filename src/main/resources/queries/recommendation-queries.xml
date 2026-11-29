@@ -1,0 +1,66 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<queries>
+    <query id="recommendation.history"><![CDATA[
+                SELECT m.catalog_title_id, m.media_type, r.rating, m.genre_ids
+                FROM rated_title_tmdb_metadata m
+                JOIN catalog_title t ON t.id = m.catalog_title_id
+                  AND t.kind = CASE m.media_type WHEN 'movie' THEN 'movie' ELSE 'series' END
+                JOIN title_external_id i ON i.title_id = t.id AND i.namespace = 'imdb_title'
+                JOIN imported_rating r ON r.imdb_id = i.external_id
+
+    ]]></query>
+    <query id="recommendation.candidates"><![CDATA[
+                SELECT c.media_type, c.tmdb_id, c.title, c.primary_date, c.original_language,
+                       c.genre_ids, c.origin_countries, c.imdb_id
+                FROM tmdb_candidate c
+                WHERE c.link_status = 'unmatched' AND c.imdb_id ~ '^tt[0-9]+$'
+                  AND c.primary_date BETWEEN :from AND :to
+                  AND NOT EXISTS (SELECT 1 FROM imported_rating r WHERE r.imdb_id = c.imdb_id)
+                  AND NOT EXISTS (
+                    SELECT 1 FROM rated_title_tmdb_metadata m
+                    JOIN title_external_id i ON i.title_id = m.catalog_title_id AND i.namespace = 'imdb_title'
+                    JOIN imported_rating r ON r.imdb_id = i.external_id
+                    WHERE m.media_type = c.media_type AND m.tmdb_id = c.tmdb_id
+                  )
+                  AND NOT EXISTS (
+                    SELECT 1 FROM title_external_id tm
+                    JOIN title_external_id i ON i.title_id = tm.title_id AND i.namespace = 'imdb_title'
+                    JOIN imported_rating r ON r.imdb_id = i.external_id
+                    WHERE tm.namespace = CASE c.media_type WHEN 'movie' THEN 'tmdb_movie' ELSE 'tmdb_tv' END
+                      AND tm.external_id = c.tmdb_id::text
+                  )
+                  AND NOT EXISTS (
+                    SELECT 1 FROM title_external_id i
+                    JOIN catalog_title t ON t.id = i.title_id
+                    LEFT JOIN title_external_id tm ON tm.title_id = i.title_id
+                      AND tm.namespace = CASE c.media_type WHEN 'movie' THEN 'tmdb_movie' ELSE 'tmdb_tv' END
+                    WHERE i.namespace = 'imdb_title' AND i.external_id = c.imdb_id
+                      AND (t.kind <> CASE c.media_type WHEN 'movie' THEN 'movie' ELSE 'series' END
+                           OR (tm.external_id IS NOT NULL AND tm.external_id <> c.tmdb_id::text))
+                  )
+                  AND NOT EXISTS (
+                    SELECT 1 FROM title_external_id tm
+                    JOIN catalog_title t ON t.id = tm.title_id
+                    LEFT JOIN title_external_id i ON i.title_id = tm.title_id AND i.namespace = 'imdb_title'
+                    WHERE tm.namespace = CASE c.media_type WHEN 'movie' THEN 'tmdb_movie' ELSE 'tmdb_tv' END
+                      AND tm.external_id = c.tmdb_id::text
+                      AND (t.kind <> CASE c.media_type WHEN 'movie' THEN 'movie' ELSE 'series' END
+                           OR (i.external_id IS NOT NULL AND i.external_id <> c.imdb_id))
+                  )
+
+    ]]></query>
+    <query id="recommendation.feedbackVersion"><![CDATA[
+                SELECT CASE
+                    WHEN to_regclass('user_title_feedback') IS NOT NULL THEN 6
+                    WHEN to_regclass('user_title_state') IS NOT NULL THEN 5
+                    ELSE 0
+                END
+
+    ]]></query>
+    <query id="recommendation.watchedFeedback"><![CDATA[
+SELECT media_type, tmdb_id FROM user_title_feedback WHERE watched
+    ]]></query>
+    <query id="recommendation.watchedState"><![CDATA[
+SELECT media_type, tmdb_id FROM user_title_state WHERE action = 'watched'
+    ]]></query>
+</queries>

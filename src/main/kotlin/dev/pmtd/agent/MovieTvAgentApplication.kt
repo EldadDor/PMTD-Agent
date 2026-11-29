@@ -5,7 +5,6 @@ import org.springframework.boot.runApplication
 import org.springframework.boot.WebApplicationType
 import org.springframework.boot.builder.SpringApplicationBuilder
 import dev.pmtd.agent.imdb.ImdbImportService
-import dev.pmtd.agent.imdb.ImdbHistoryRepository
 import org.springframework.core.env.MapPropertySource
 import dev.pmtd.agent.catalog.CatalogRepository
 import dev.pmtd.agent.discovery.TmdbDiscovery
@@ -36,7 +35,7 @@ import dev.pmtd.agent.recommendation.ActorPreferenceCredit
 import dev.pmtd.agent.recommendation.ActorPreferenceScore
 import dev.pmtd.agent.recommendation.strongActorAudience
 import dev.pmtd.agent.recommendation.parseActorPreferences
-import dev.pmtd.agent.discovery.withResumeLock
+import dev.pmtd.agent.discovery.ResumeLock
 import dev.pmtd.agent.recommendation.audienceReviewReason
 import dev.pmtd.agent.recommendation.classifyAudience
 import dev.pmtd.agent.notification.LineDelivery
@@ -88,12 +87,10 @@ fun main(args: Array<String>) {
         val context = SpringApplicationBuilder(MovieTvAgentApplication::class.java)
             .web(WebApplicationType.NONE)
             .initializers({ it.environment.propertySources.addFirst(
-                MapPropertySource("statsCommand", mapOf("spring.flyway.enabled" to false))
+                MapPropertySource("statsCommand", mapOf("spring.flyway.enabled" to false, "pmtd.command.imdb-stats" to true))
             ) }).run(*appArgs)
         try {
             require(context.environment.activeProfiles.contains("postgres")) { "The postgres profile is required" }
-            val counts = context.getBean(ImdbHistoryRepository::class.java).ratingDistribution()
-            println(formatRatingDistribution(counts))
         } finally {
             context.close()
         }
@@ -214,8 +211,8 @@ private fun runActorCommand(args: Array<String>) {
                     roleSet || roleRemove -> { store.setRole(requireNotNull(media),requireNotNull(title),requireNotNull(person),role); println("Role override updated.") }
                     credits -> {
                         val source = TmdbDiscovery(context.environment.getRequiredProperty("PMTD_TMDB_READ_TOKEN"), requestLimit = 60)
-                        val ds = context.getBean(javax.sql.DataSource::class.java)
-                        withResumeLock(ds) { lock ->
+                        val resumeLock = context.getBean(ResumeLock::class.java)
+                        resumeLock.withLock { lock ->
                             var completed = 0
                             for ((kind, id) in store.creditWork(requireNotNull(from), requireNotNull(to), requireNotNull(limit), Instant.now())) {
                                 check(source.hasRequestBudget()) { "Credit processing stopped at budget" }
@@ -265,10 +262,10 @@ private fun runTmdbResume(args: Array<String>) {
             val token = context.environment.getRequiredProperty("PMTD_TMDB_READ_TOKEN")
             val source = TmdbDiscovery(token, requestLimit = if (identity) 60 else 50)
             val store = context.getBean(TmdbResumeStore::class.java)
-            val dataSource = context.getBean(javax.sql.DataSource::class.java)
+            val resumeLock = context.getBean(ResumeLock::class.java)
             println("This product uses the TMDB API but is not endorsed or certified by TMDB.")
-            if (identity) runIdentityBatch(store, source, dataSource, requireNotNull(limit), media)
-            else runResumeJob(store, source, dataSource, job, from, to, "--tmdb-resume-retry-capped" in commands)
+            if (identity) runIdentityBatch(store, source, resumeLock, requireNotNull(limit), media)
+            else runResumeJob(store, source, resumeLock, job, from, to, "--tmdb-resume-retry-capped" in commands)
         }
 }
 
@@ -292,8 +289,7 @@ private fun runLineDelivery(args: Array<String>) {
             require("postgres" in context.environment.activeProfiles) { "The postgres profile is required" }
             val recipient = context.environment.getRequiredProperty("PMTD_LINE_USER_ID")
             require(recipient.matches(Regex("U[0-9a-f]{32}"))) { "Invalid LINE recipient" }
-            val delivery = LineDelivery(context.getBean(org.springframework.jdbc.core.simple.JdbcClient::class.java),
-                context.getBean(org.springframework.transaction.PlatformTransactionManager::class.java))
+            val delivery = context.getBean(LineDelivery::class.java)
             if (preparing) {
                 val from = parseTmdbDate(values.getValue("--line-prepare-from"))
                 val to = parseTmdbDate(values.getValue("--line-prepare-to"))

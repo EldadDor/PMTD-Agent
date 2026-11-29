@@ -1,5 +1,6 @@
 package dev.pmtd.agent.discovery
 
+import dev.pmtd.agent.persistence.SqlQueryCatalog
 import dev.pmtd.agent.catalog.CatalogRepository
 import dev.pmtd.agent.catalog.ExternalIdNamespace
 import dev.pmtd.agent.catalog.ExternalTitleId
@@ -30,7 +31,7 @@ internal fun fetchTmdbBatch(discovery: TmdbDiscovery, media: TmdbMedia, from: Lo
 
 @Service
 @Profile("postgres")
-internal class TmdbImport(private val jdbc: JdbcClient, private val transaction: TransactionTemplate,
+internal class TmdbImport(private val jdbc: JdbcClient, private val queries: SqlQueryCatalog, private val transaction: TransactionTemplate,
                           private val catalog: CatalogRepository) {
     fun save(from: LocalDate, to: LocalDate, started: Instant, movie: TmdbBatch, tv: TmdbBatch): TmdbImportResult {
         validateTmdbWindow(from, to)
@@ -39,14 +40,10 @@ internal class TmdbImport(private val jdbc: JdbcClient, private val transaction:
         require(observations.all { it.candidate.media == movie.media || it.candidate.media == tv.media })
         var conflicts = 0
         transaction.executeWithoutResult {
-            jdbc.sql("SELECT pg_advisory_xact_lock(1347245126, 1)").query { _, _ -> true }.single()
+            jdbc.sql(queries.getByQueryId("tmdbImport.save1")).query { _, _ -> true }.single()
             val now = Instant.now().atOffset(ZoneOffset.UTC)
             conflicts += saveObservations(observations)
-            jdbc.sql("""
-                INSERT INTO tmdb_discovery_run (id, requested_from, requested_to, started_at, completed_at,
-                    movie_pages, tv_pages, movie_truncated, tv_truncated)
-                VALUES (:id, :from, :to, :started, :completed, :moviePages, :tvPages, :movieTruncated, :tvTruncated)
-            """.trimIndent()).param("id", UUID.randomUUID()).param("from", from).param("to", to)
+            jdbc.sql(queries.getByQueryId("tmdbImport.save2")).param("id", UUID.randomUUID()).param("from", from).param("to", to)
                 .param("started", started.atOffset(ZoneOffset.UTC)).param("completed", now)
                 .param("moviePages", movie.results.pagesFetched).param("tvPages", tv.results.pagesFetched)
                 .param("movieTruncated", movie.results.morePages).param("tvTruncated", tv.results.morePages).update()
@@ -60,24 +57,14 @@ internal class TmdbImport(private val jdbc: JdbcClient, private val transaction:
         val now = Instant.now().atOffset(ZoneOffset.UTC)
         for (item in observations) {
             val c = item.candidate
-            val existing = jdbc.sql("SELECT imdb_id, catalog_title_id, link_status FROM tmdb_candidate WHERE media_type = :media AND tmdb_id = :id FOR UPDATE")
+            val existing = jdbc.sql(queries.getByQueryId("tmdbImport.saveObservations1"))
                 .param("media", c.media.resource).param("id", c.id).query { row, _ ->
                     StoredIdentity(row.getString("imdb_id"), row.getObject("catalog_title_id", UUID::class.java), row.getString("link_status"))
                 }.optional().orElse(null)
             val identity = resolve(item, existing)
             if (identity.second) conflicts++
             val state = identity.first
-            jdbc.sql("""
-                INSERT INTO tmdb_candidate (media_type, tmdb_id, title, primary_date, original_language,
-                    genre_ids, origin_countries, imdb_id, catalog_title_id, link_status, first_seen_at, last_seen_at)
-                VALUES (:media, :id, :title, :date, :language, CAST(:genres AS bigint[]), CAST(:countries AS text[]),
-                    :imdb, :titleId, :status, :now, :now)
-                ON CONFLICT (media_type, tmdb_id) DO UPDATE SET title = EXCLUDED.title,
-                    primary_date = EXCLUDED.primary_date, original_language = EXCLUDED.original_language,
-                    genre_ids = EXCLUDED.genre_ids, origin_countries = EXCLUDED.origin_countries,
-                    imdb_id = EXCLUDED.imdb_id, catalog_title_id = EXCLUDED.catalog_title_id,
-                    link_status = EXCLUDED.link_status, last_seen_at = EXCLUDED.last_seen_at
-            """.trimIndent()).param("media", c.media.resource).param("id", c.id).param("title", c.title)
+            jdbc.sql(queries.getByQueryId("tmdbImport.saveObservations2")).param("media", c.media.resource).param("id", c.id).param("title", c.title)
                 .param("date", c.date, Types.DATE).param("language", c.originalLanguage, Types.VARCHAR)
                 .param("genres", c.genreIds.joinToString(",", "{", "}"))
                 .param("countries", c.originCountries.joinToString(",", "{", "}"))

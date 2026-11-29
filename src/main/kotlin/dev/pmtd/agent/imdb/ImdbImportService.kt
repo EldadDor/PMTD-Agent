@@ -12,7 +12,6 @@ import java.time.Instant
 import java.time.LocalDate
 import java.util.UUID
 import org.springframework.context.annotation.Profile
-import org.springframework.jdbc.core.simple.JdbcClient
 import org.springframework.stereotype.Service
 import org.springframework.transaction.support.TransactionTemplate
 
@@ -25,7 +24,6 @@ private data class ImportRow(val row: Int, val id: String, val rating: Int, val 
 class ImdbImportService(
     private val catalog: CatalogRepository,
     private val history: ImdbHistoryRepository,
-    private val jdbc: JdbcClient,
     private val transactions: TransactionTemplate,
 ) {
     fun import(path: Path): ImportResult {
@@ -83,7 +81,7 @@ class ImdbImportService(
         val valid = rows.filterNot { it.id in duplicates }
         val hash = digest.digest().joinToString("") { "%02x".format(it) }
         return transactions.execute {
-            jdbc.sql("SELECT pg_advisory_xact_lock(1347245124, 1)").query { _, _ -> true }.single()
+            history.lockImport()
             if (history.findBatch(hash) != null) {
                 return@execute ImportResult(ImportCounts(0, 0, 0, 0, 0), total, emptyList(), true)
             }

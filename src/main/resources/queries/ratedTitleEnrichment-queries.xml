@@ -1,0 +1,42 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<queries>
+    <query id="ratedTitleEnrichment.pending1"><![CDATA[
+
+            SELECT c.id, e.external_id, c.kind FROM imported_rating r
+            JOIN title_external_id e ON e.namespace = 'imdb_title' AND e.external_id = r.imdb_id
+            JOIN catalog_title c ON c.id = e.title_id
+            LEFT JOIN rated_title_enrichment_attempt a ON a.catalog_title_id = c.id
+            LEFT JOIN rated_title_tmdb_metadata m ON m.catalog_title_id = c.id
+            WHERE c.kind IN ('movie','series') AND m.catalog_title_id IS NULL
+              AND ((:retry = false AND a.catalog_title_id IS NULL) OR (:retry = true AND a.outcome IN ('unmatched','conflict')))
+            ORDER BY e.external_id LIMIT :limit
+
+    ]]></query>
+    <query id="ratedTitleEnrichment.record1"><![CDATA[
+SELECT pg_advisory_xact_lock(1347245127, 1)
+    ]]></query>
+    <query id="ratedTitleEnrichment.record2"><![CDATA[
+SELECT kind FROM catalog_title WHERE id=:id FOR UPDATE
+    ]]></query>
+    <query id="ratedTitleEnrichment.record3"><![CDATA[
+SELECT outcome FROM rated_title_enrichment_attempt WHERE catalog_title_id=:id
+    ]]></query>
+    <query id="ratedTitleEnrichment.record4"><![CDATA[
+SELECT catalog_title_id FROM rated_title_tmdb_metadata WHERE media_type=:media AND tmdb_id=:id
+    ]]></query>
+    <query id="ratedTitleEnrichment.record5"><![CDATA[
+SELECT catalog_title_id FROM tmdb_candidate WHERE media_type=:media AND tmdb_id=:id AND catalog_title_id IS NOT NULL
+    ]]></query>
+    <query id="ratedTitleEnrichment.record6" update="true"><![CDATA[
+
+                    INSERT INTO rated_title_tmdb_metadata (catalog_title_id,media_type,tmdb_id,genre_ids,original_language,origin_countries,observed_at)
+                    VALUES (:title,:media,:id,CAST(:genres AS bigint[]),:language,CAST(:countries AS text[]),:now)
+
+    ]]></query>
+    <query id="ratedTitleEnrichment.record7" update="true"><![CDATA[
+
+                INSERT INTO rated_title_enrichment_attempt (catalog_title_id,outcome,attempted_at) VALUES (:title,:outcome,:now)
+                ON CONFLICT (catalog_title_id) DO UPDATE SET outcome=EXCLUDED.outcome, attempted_at=EXCLUDED.attempted_at
+
+    ]]></query>
+</queries>

@@ -3,26 +3,33 @@ package dev.pmtd.agent.discovery
 import java.time.Instant
 import java.util.UUID
 import javax.sql.DataSource
+import dev.pmtd.agent.persistence.SqlQueryCatalog
+import org.springframework.context.annotation.Profile
+import org.springframework.stereotype.Component
 
-internal inline fun <T> withResumeLock(dataSource: DataSource, action: (java.sql.Connection) -> T): T {
-    dataSource.connection.use { connection ->
-        val acquired = connection.prepareStatement("SELECT pg_try_advisory_lock(1347245126, 2)").use { s ->
-            s.executeQuery().use { r -> r.next() && r.getBoolean(1) }
-        }
-        check(acquired) { "Another discovery resume or identity command is running" }
-        try { return action(connection) } finally {
-            try {
-                connection.prepareStatement("SELECT pg_advisory_unlock(1347245126, 2)").use { it.execute() }
-            } catch (_: Exception) {
-                try { connection.abort { it.run() } } catch (_: Exception) { }
+@Component
+@Profile("postgres")
+internal class ResumeLock(private val dataSource: DataSource, private val queries: SqlQueryCatalog) {
+    fun <T> withLock(action: (java.sql.Connection) -> T): T {
+        dataSource.connection.use { connection ->
+            val acquired = connection.prepareStatement(queries.getByQueryId("resumeLock.acquire")).use { s ->
+                s.executeQuery().use { r -> r.next() && r.getBoolean(1) }
+            }
+            check(acquired) { "Another discovery resume or identity command is running" }
+            try { return action(connection) } finally {
+                try {
+                    connection.prepareStatement(queries.getByQueryId("resumeLock.release")).use { it.execute() }
+                } catch (_: Exception) {
+                    try { connection.abort { it.run() } } catch (_: Exception) { }
+                }
             }
         }
     }
 }
 
-internal fun runResumeJob(store: TmdbResumeStore, source: TmdbDiscovery, dataSource: DataSource,
+internal fun runResumeJob(store: TmdbResumeStore, source: TmdbDiscovery, resumeLock: ResumeLock,
                           existing: UUID?, from: java.time.LocalDate?, to: java.time.LocalDate?, retryCapped: Boolean) {
-    withResumeLock(dataSource) { lockConnection ->
+    resumeLock.withLock { lockConnection ->
         val job = existing ?: store.createJob(requireNotNull(from), requireNotNull(to))
         val (first, last) = store.bounds(job)
         println("Discovery job: $job ($first to $last)")
@@ -63,8 +70,8 @@ internal fun runResumeJob(store: TmdbResumeStore, source: TmdbDiscovery, dataSou
     }
 }
 
-internal fun runIdentityBatch(store: TmdbResumeStore, source: TmdbDiscovery, dataSource: DataSource, limit: Int, media: TmdbMedia? = null) {
-    withResumeLock(dataSource) { lockConnection ->
+internal fun runIdentityBatch(store: TmdbResumeStore, source: TmdbDiscovery, resumeLock: ResumeLock, limit: Int, media: TmdbMedia? = null) {
+    resumeLock.withLock { lockConnection ->
         store.reconcileIdentity()
         var done = 0
         var failed = 0

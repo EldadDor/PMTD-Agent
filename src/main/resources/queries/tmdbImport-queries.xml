@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<queries>
+    <query id="tmdbImport.save1"><![CDATA[
+SELECT pg_advisory_xact_lock(1347245126, 1)
+    ]]></query>
+    <query id="tmdbImport.save2" update="true"><![CDATA[
+
+                INSERT INTO tmdb_discovery_run (id, requested_from, requested_to, started_at, completed_at,
+                    movie_pages, tv_pages, movie_truncated, tv_truncated)
+                VALUES (:id, :from, :to, :started, :completed, :moviePages, :tvPages, :movieTruncated, :tvTruncated)
+
+    ]]></query>
+    <query id="tmdbImport.saveObservations1"><![CDATA[
+SELECT imdb_id, catalog_title_id, link_status FROM tmdb_candidate WHERE media_type = :media AND tmdb_id = :id FOR UPDATE
+    ]]></query>
+    <query id="tmdbImport.saveObservations2" update="true"><![CDATA[
+
+                INSERT INTO tmdb_candidate (media_type, tmdb_id, title, primary_date, original_language,
+                    genre_ids, origin_countries, imdb_id, catalog_title_id, link_status, first_seen_at, last_seen_at)
+                VALUES (:media, :id, :title, :date, :language, CAST(:genres AS bigint[]), CAST(:countries AS text[]),
+                    :imdb, :titleId, :status, :now, :now)
+                ON CONFLICT (media_type, tmdb_id) DO UPDATE SET title = EXCLUDED.title,
+                    primary_date = EXCLUDED.primary_date, original_language = EXCLUDED.original_language,
+                    genre_ids = EXCLUDED.genre_ids, origin_countries = EXCLUDED.origin_countries,
+                    imdb_id = EXCLUDED.imdb_id, catalog_title_id = EXCLUDED.catalog_title_id,
+                    link_status = EXCLUDED.link_status, last_seen_at = EXCLUDED.last_seen_at
+
+    ]]></query>
+</queries>

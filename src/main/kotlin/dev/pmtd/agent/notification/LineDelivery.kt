@@ -1,5 +1,6 @@
 package dev.pmtd.agent.notification
 
+import dev.pmtd.agent.persistence.SqlQueryCatalog
 import dev.pmtd.agent.recommendation.ScoredRecommendation
 import java.sql.Timestamp
 import java.time.Instant
@@ -8,8 +9,12 @@ import org.springframework.jdbc.core.simple.JdbcClient
 import org.springframework.transaction.PlatformTransactionManager
 import org.springframework.transaction.support.TransactionTemplate
 import tools.jackson.databind.json.JsonMapper
+import org.springframework.context.annotation.Profile
+import org.springframework.stereotype.Service
 
-internal class LineDelivery(private val jdbc: JdbcClient, manager: PlatformTransactionManager) {
+@Service
+@Profile("postgres")
+internal class LineDelivery(private val jdbc: JdbcClient, private val queries: SqlQueryCatalog, manager: PlatformTransactionManager) {
     private val tx = TransactionTemplate(manager)
     private val mapper = JsonMapper.builder().build()
 
@@ -45,16 +50,10 @@ internal class LineDelivery(private val jdbc: JdbcClient, manager: PlatformTrans
             "contents" to mapOf("type" to "carousel", "contents" to bubbles),
         )))
         tx.executeWithoutResult {
-            jdbc.sql("""
-                INSERT INTO notification_delivery(id, retry_key, recipient_id, payload, status, created_at)
-                VALUES (:id, :key, :recipient, :payload, 'prepared', :created)
-            """.trimIndent()).param("id", id).param("key", UUID.randomUUID()).param("recipient", recipient)
+            jdbc.sql(queries.getByQueryId("lineDelivery.prepare1")).param("id", id).param("key", UUID.randomUUID()).param("recipient", recipient)
                 .param("payload", payload).param("created", Timestamp.from(Instant.now())).update()
             items.forEachIndexed { index, (itemId, item) ->
-                jdbc.sql("""
-                    INSERT INTO notification_item(id, delivery_id, media_type, tmdb_id, title, position)
-                    VALUES (:id, :delivery, :media, :tmdb, :title, :position)
-                """.trimIndent()).param("id", itemId).param("delivery", id).param("media", item.media)
+                jdbc.sql(queries.getByQueryId("lineDelivery.prepare2")).param("id", itemId).param("delivery", id).param("media", item.media)
                     .param("tmdb", item.tmdbId).param("title", item.title).param("position", index + 1).update()
             }
         }
@@ -63,14 +62,7 @@ internal class LineDelivery(private val jdbc: JdbcClient, manager: PlatformTrans
 
     fun send(id: UUID, recipient: String, gateway: LineGateway): LinePushResult {
         val claim = tx.execute {
-            jdbc.sql("""
-                UPDATE notification_delivery SET status = 'sending', attempted_at = COALESCE(attempted_at, :now)
-                WHERE id = :id AND recipient_id = :recipient AND (
-                    status = 'prepared' OR
-                    (status = 'uncertain' AND attempted_at > :retry_after)
-                )
-                RETURNING retry_key, payload
-            """.trimIndent()).param("id", id).param("recipient", recipient)
+            jdbc.sql(queries.getByQueryId("lineDelivery.send1")).param("id", id).param("recipient", recipient)
                 .param("now", Timestamp.from(Instant.now()))
                 .param("retry_after", Timestamp.from(Instant.now().minusSeconds(23 * 60 * 60)))
                 .query { row, _ -> row.getObject("retry_key", UUID::class.java) to row.getString("payload") }
@@ -78,10 +70,7 @@ internal class LineDelivery(private val jdbc: JdbcClient, manager: PlatformTrans
         } ?: error("Unable to claim delivery")
         val outcome = gateway.push(claim.second, claim.first)
         tx.executeWithoutResult {
-            jdbc.sql("""
-                UPDATE notification_delivery SET status = :status, accepted_at = :accepted
-                WHERE id = :id AND status = 'sending'
-            """.trimIndent()).param("id", id).param("status", outcome.name.lowercase())
+            jdbc.sql(queries.getByQueryId("lineDelivery.send2")).param("id", id).param("status", outcome.name.lowercase())
                 .param("accepted", if (outcome == LinePushResult.ACCEPTED) Timestamp.from(Instant.now()) else null)
                 .update()
         }

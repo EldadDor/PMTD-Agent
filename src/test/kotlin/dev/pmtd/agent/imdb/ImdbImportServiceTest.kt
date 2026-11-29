@@ -10,7 +10,6 @@ import org.junit.jupiter.api.io.TempDir
 import org.mockito.Answers
 import org.mockito.Mockito
 import org.mockito.stubbing.Answer
-import org.springframework.jdbc.core.simple.JdbcClient
 import org.springframework.transaction.PlatformTransactionManager
 import org.springframework.transaction.TransactionDefinition
 import org.springframework.transaction.TransactionStatus
@@ -93,12 +92,11 @@ class ImdbImportServiceTest {
                 else -> Answers.RETURNS_DEFAULTS.answer(invocation)
             }
         })
-        val jdbc = Mockito.mock(JdbcClient::class.java, Answers.RETURNS_DEEP_STUBS)
         val transactions = RecordingTransactions()
-        val service = ImdbImportService(catalog, history, jdbc, TransactionTemplate(transactions))
+        val service = ImdbImportService(catalog, history, TransactionTemplate(transactions))
 
         fun assertNoDatabaseWork() {
-            Mockito.verifyNoInteractions(catalog, history, jdbc)
+            Mockito.verifyNoInteractions(catalog, history)
             assertThat(transactions.started).isZero()
         }
     }

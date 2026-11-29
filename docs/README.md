@@ -1,13 +1,16 @@
 # Project index
 
-Review before each task and update after it. Last reviewed: 2026-11-28 (Asia/Jerusalem).
+Review before each task and update after it. Last reviewed: 2026-11-29 (Asia/Jerusalem).
 
 - **Current:** [Phase 1F — Deferred discovery, AI and MVP acceptance](work_current_phase.md). P1F-01 discovery and its [live assessment](discovery-resume-design.md#live-assessment-results) are in local commit `db99813`. The authorized [paginated review](discovery-resume-design.md#candidate-review-pagination-proposal) displayed all 40 reviewable titles. The [bounded TV identity proposal](discovery-resume-design.md#bounded-tv-identity-proposal) received G2 approval on 2026-11-27; offline and focused disposable PostgreSQL checks passed; the authorized TV assessment processed 60 identities, leaving 66 pending. The follow-up preview displayed 29 additional TV titles on 2026-11-27; the user reviewed its first three pages and added explanations; the assessment remains private.
 - **Actor preferences:** [Synthetic scoring proposal](actor-preference-proposal.md) received G2 approval and passed offline tests; the opt-in preview and V8 were implemented with 110 passing offline tests; full disposable PostgreSQL validation through V8 passed 44 tests; [V8 application migration](actor-preference-proposal.md#application-migration-execution-request) was applied and verified on `pmtd_agent.pmtd`.
+- **Maintenance:** [Refactoring implementation](refactoring-maintenance-plan.md#p1f-06-implementation-in-progress) is in progress; SQL extraction and the first command conversion passed 118 offline tests. Remaining CLI wiring and disposable PostgreSQL validation are open.
 - **Next:** [Phase 2 — Semantic retrieval](next_phase.md), deferred until MVP acceptance and separate approval. [Roadmap](proposed_next_phases.md).
 - **Work references:** [Product plan](../movie_tv_agent_codex_plan.md) · [Decisions](decisions.md) · [App setup](../README.md) · [Laptop deployment](laptop-deployment-handoff.md) · [PostgreSQL schema](persistence-manifest.md) · [Discovery design](discovery-persistence-proposal.md) · [TMDB preview](tmdb-discovery-proposal.md) · [TVmaze](tvmaze-discovery-proposal.md) · [LINE](line-api-setup.md) · [LINE checklist](../LINE_Tasks.md)
 
 ## Completed
+
+- **P1F-05:** Prepared a separate [maintenance refactoring plan](refactoring-maintenance-plan.md) covering Spring wiring and XML SQL resources; the user approved implementation on 2026-11-29, tracked as P1F-06.
 
 - **P1F-03:** The opt-in adapter passed 93 offline tests and two authorized synthetic laptop previews. Its model selections showed no advantage over deterministic wording from the same facts in these fixtures. [Laptop verification](llm-explanation-adapter-proposal.md#laptop-verification-and-comparison)
 
